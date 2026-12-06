@@ -227,20 +227,20 @@ test("08. Reinstall preserves HUD settings and uninstall restores boolean, null 
 
 test("09. Installed launcher and quoted HUD command work through the platform shell", (t) => {
   const parent = makeTempDir(t);
-  const dir = path.join(parent, "本地 cache with spaces");
+  const dir = path.join(parent, "本地 cache with spaces & (test) ^");
   fs.mkdirSync(dir);
   const settingsFile = path.join(dir, "settings.json");
   const wrapperStateFile = path.join(dir, "wrapper-state.json");
   const hud = path.join(dir, "fake hud.mjs");
-  fs.writeFileSync(hud, 'import fs from "node:fs";\nconst input = JSON.parse(fs.readFileSync(0, "utf8"));\nconsole.log("HUD " + input.quota["gemini-5h"].remaining_fraction);\n');
+  fs.writeFileSync(hud, 'import fs from "node:fs";\nimport path from "node:path";\nif (process.cwd() !== path.dirname(import.meta.filename ?? process.argv[1])) process.exit(1);\nconst input = JSON.parse(fs.readFileSync(0, "utf8"));\nconsole.log("HUD " + input.quota["gemini-5h"].remaining_fraction);\n');
   const isWin = process.platform === "win32";
   const quote = (value) => isWin ? '"' + value + '"' : "'" + value.replace(/'/g, "'\\''") + "'";
   fs.writeFileSync(settingsFile, JSON.stringify({ statusLine: { command: [process.execPath, hud].map(quote).join(" ") } }));
   const installed = installStatusLine({ settingsFile, wrapperStateFile, cacheDir: dir });
   assert.equal(installed.ok, true, installed.error);
   if (isWin) {
-    assert.match(installed.command, /^powershell\.exe .* -EncodedCommand [A-Za-z0-9+/]+=*$/);
-    assert.doesNotMatch(installed.command, /"/);
+    assert.match(installed.command, /^pushd .*&&pushd .*&&\.\\statusline-tee\.cmd [\w.-]+\.exe$/i);
+    assert.doesNotMatch(installed.command, /"|powershell|EncodedCommand/i);
   }
   const state = () => getStatusLineState({ settingsFile, wrapperStateFile, cacheDir: dir });
   assert.equal(state().capture, "notInvoked");

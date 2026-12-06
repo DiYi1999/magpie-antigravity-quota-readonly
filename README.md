@@ -62,7 +62,9 @@ Magpie Usage Page & Tray  ◄──  Zero-model read-only provider (`antigravity
 
 Automatic collection requires an interactive Antigravity CLI (`agy`) session. Chats in the Antigravity desktop app do not trigger the CLI status line. Desktop-only users can view quotas under **Settings → Models**.
 
-If an enabled card shows no data, open a fresh interactive `agy` session. The card can distinguish a hook that has never run from input without usable quota or a local cache write failure. `/statusline help` displays help. A bare `/statusline` toggles the status line. On Windows, the hook starts through the local `powershell.exe`, and setup probes it via `cmd /c` before writing agy settings. To update an already deployed hook, restore it from the Usage card, then enable collection again and open a new CLI session.
+If an enabled card shows no data, open a fresh interactive `agy` session. The card can distinguish a hook that has never run from input without usable quota or a local cache write failure. `/statusline help` displays help. A bare `/statusline` toggles the status line.
+
+On Windows, agy's `cmd /c` runs a small batch launcher that starts Node.js or Bun. Setup probes that launcher before writing agy settings. Paths on local drives may contain spaces and Unicode characters. Paths containing `%` or `!` are rejected during setup. To replace a previously deployed hook, restore it from the Usage card, enable collection again, and open a new CLI session.
 
 1. In **Magpie → Plugins**, install `github:DiYi1999/magpie-antigravity-quota-readonly`.
 2. In **Providers**, open **antigravity-quota-readonly** and choose **Activate local usage card**. This only saves a local marker.

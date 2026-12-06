@@ -62,7 +62,9 @@ Magpie 原生用量页 & 托盘  ◄──  零模型只读供应商（`antigrav
 
 自动采集需要运行 Antigravity CLI（`agy`）的交互会话。仅在 Antigravity 桌面客户端聊天不会触发 CLI 状态栏钩子。只用桌面客户端时，可以在 **设置 → 模型** 查看额度。
 
-启用后没有数据时，打开新的 `agy` 交互会话。用量卡片会区分钩子尚未运行、没有可用额度数据和本地写入失败。`/statusline help` 可以查看命令帮助，直接输入 `/statusline` 会切换状态栏开关。Windows 版使用本地 `powershell.exe` 启动采集脚本，并在写入 `agy` 设置前通过 `cmd /c` 自检。要更新已经部署的钩子，先在用量卡片恢复原设置，再启用采集并打开新的 CLI 会话。
+启用后没有数据时，打开新的 `agy` 交互会话。用量卡片会区分钩子尚未运行、没有可用额度数据和本地写入失败。`/statusline help` 可以查看命令帮助，直接输入 `/statusline` 会切换状态栏开关。
+
+Windows 上，`agy` 通过 `cmd /c` 运行一个 `.cmd` 启动器，再启动 Node.js 或 Bun。安装会先自检，通过后才写入 `agy` 设置。本地盘路径可包含中文和空格，包含 `%` 或 `!` 的路径会在配置阶段被拒绝。要替换已经部署的旧钩子，先在用量卡片恢复原设置，再启用采集并打开新的 CLI 会话。
 
 1. 在 **Magpie → 插件** 中输入 `github:DiYi1999/magpie-antigravity-quota-readonly` 并安装。
 2. 在 **供应商** 中打开 **antigravity-quota-readonly**，选择 **激活本地用量卡片**。这一步只保存本地标记。
