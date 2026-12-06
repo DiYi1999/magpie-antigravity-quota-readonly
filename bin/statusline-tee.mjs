@@ -1,0 +1,169 @@
+#!/usr/bin/env node
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { spawnSync } from "node:child_process";
+import { getCacheFile, getWrapperStateFile } from "../lib/paths.mjs";
+import { extractSnapshot, saveSnapshot, stripBom } from "../lib/cache.mjs";
+
+function isNestedCall() {
+  return (
+    process.env.MAGPIE_ANTIGRAVITY_QUOTA_READONLY_NESTED === "1" ||
+    process.env.AGY_HUD_NESTED === "1"
+  );
+}
+
+function sameFilePath(a, b) {
+  if (!a || !b) return false;
+  const norm = (p) => {
+    let resolved = path.resolve(p);
+    try {
+      resolved = fs.realpathSync(resolved);
+    } catch {
+      // keep path.resolve fallback
+    }
+    return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  };
+  return norm(a) === norm(b);
+}
+
+export function readCompleteJson(stream = process.stdin, timeoutMs = 800) {
+  return new Promise((resolve) => {
+    let raw = "";
+    let depth = 0;
+    let inStr = false;
+    let esc = false;
+    let started = false;
+    let done = false;
+
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      stream.off("data", onData);
+      stream.off("end", finish);
+      stream.off("error", finish);
+      try {
+        stream.pause();
+      } catch {
+        // ignore
+      }
+      resolve(raw);
+    };
+
+    const timer = setTimeout(finish, timeoutMs);
+    stream.setEncoding("utf8");
+    const onData = (chunk) => {
+      raw += chunk;
+      for (let i = 0; i < chunk.length; i++) {
+        const ch = chunk[i];
+        if (esc) {
+          esc = false;
+          continue;
+        }
+        if (inStr) {
+          if (ch === "\\") esc = true;
+          else if (ch === '"') inStr = false;
+          continue;
+        }
+        if (ch === '"') {
+          inStr = true;
+          continue;
+        }
+        if (ch === "{") {
+          depth++;
+          started = true;
+        } else if (ch === "}") {
+          depth--;
+          if (started && depth === 0) {
+            finish();
+            return;
+          }
+        }
+      }
+    };
+    stream.on("data", onData);
+    stream.once("end", finish);
+    stream.once("error", finish);
+  });
+}
+
+function readChainedCommand(wrapperStateFile = getWrapperStateFile()) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(wrapperStateFile, "utf8"));
+    if (parsed?.originalStatusLine?.enabled === false) return null;
+    return typeof parsed?.chainedCommand === "string" && parsed.chainedCommand.trim()
+      ? parsed.chainedCommand
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function forwardToChained(chainedCommand, rawInput) {
+  if (!chainedCommand) return null;
+  const res = spawnSync(chainedCommand, {
+    shell: true,
+    input: rawInput,
+    encoding: "utf8",
+    timeout: 3500,
+    windowsHide: true,
+    env: { ...process.env, MAGPIE_ANTIGRAVITY_QUOTA_READONLY_NESTED: "1" },
+  });
+  if (res.status === 0 && typeof res.stdout === "string") return res.stdout;
+  return null;
+}
+
+function formatCompactLine(snapshot) {
+  if (!snapshot) return "";
+  const buckets = Object.values(snapshot.buckets || {}).filter((b) => !b.disabled);
+  return buckets
+    .slice(0, 4)
+    .map((b) => {
+      if (b.remainingFraction === null) return `${b.label}:${b.remainingAmount}`;
+      const pct =
+        b.remainingFraction > 0 && b.remainingFraction < 0.001
+          ? "<0.1%"
+          : `${Math.round(b.remainingFraction * 100)}%`;
+      return `${b.label}:${pct}`;
+    })
+    .join(" | ");
+}
+
+async function main() {
+  if (isNestedCall()) return;
+  try {
+    const raw = await readCompleteJson(process.stdin, 800);
+    const cleaned = stripBom(raw).trim();
+    let snapshot = null;
+    if (cleaned) {
+      try {
+        const parsed = JSON.parse(cleaned);
+        snapshot = extractSnapshot(parsed, "statusline");
+        if (snapshot) {
+          saveSnapshot(snapshot, { cacheFile: getCacheFile(), silentOnBusy: true });
+        }
+      } catch {
+        // ignore parse failure
+      }
+    }
+
+    const chained = readChainedCommand(getWrapperStateFile());
+    if (chained) {
+      const forwarded = forwardToChained(chained, raw);
+      if (forwarded !== null) {
+        process.stdout.write(forwarded);
+        return;
+      }
+    }
+
+    const line = formatCompactLine(snapshot);
+    if (line) process.stdout.write(line + "\n");
+  } catch {
+    // Always exit 0 so agy never disables statusLine
+  }
+}
+
+if (sameFilePath(process.argv[1], fileURLToPath(import.meta.url))) {
+  main();
+}
