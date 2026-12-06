@@ -2,14 +2,11 @@ import { PROVIDER_ID, PROVIDER_NAME, readUsageForMagpie } from "./lib/usage.mjs"
 import { getStatusLineState, installStatusLine, uninstallStatusLine } from "./lib/statusline-setup.mjs";
 import { getSystemLocale, localizedText, messages } from "./lib/i18n.mjs";
 
-const collectionActions = {
-  enable: { id: "enable", ...localizedText("enable") },
-  restore: { id: "restore", ...localizedText("restore") },
-};
-
 export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ magpie } = {}) => {
   const locale = await getSystemLocale();
   const text = messages(locale);
+  // Older Magpie renderers read only the plain label.
+  const collectionAction = (id) => ({ id, ...localizedText(id, "label", locale) });
   return {
     config: async (cfg) => {
       cfg.provider ??= {};
@@ -59,7 +56,7 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ magpie } = {}) => {
             { name: text.settingsNote, display: text.settingsHelp, aside: true },
             { name: text.scopeNote, display: text.scopeHelp, aside: true },
           ],
-          actions: [state.canRestore ? collectionActions.restore : collectionActions.enable],
+          actions: [collectionAction(state.canRestore ? "restore" : "enable")],
         };
       },
       action: async (_getAuth, _provider, { id }) => {
@@ -67,7 +64,7 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ magpie } = {}) => {
         const result = id === "enable" ? installStatusLine({ locale }) : uninstallStatusLine({ locale });
         if (!result.ok) throw new Error(result.error);
         const key = id === "enable" ? "enabled" : result.restored === "untouched" ? "kept" : "restored";
-        return localizedText(key, "message");
+        return localizedText(key, "message", locale);
       },
     },
     "provider.models": async () => ({}),

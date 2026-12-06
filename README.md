@@ -72,7 +72,7 @@ On Windows, agy's `cmd /c` runs a small batch launcher that starts Node.js or Bu
 
 Card buttons require Magpie `0.1.5169` or newer. Magpie requires a provider account to show the card, and activation only saves a local marker. In **Providers**, **Custom local cache path** accepts a local `quota-cache.json` path or `local` for the default cache. The Usage card’s action API provides buttons only. The deployed hook and recovery record live independently of the plugin installation folder.
 
-Sign-in labels, card buttons and success messages follow Magpie’s interface language. Quota details and inline guidance follow the system language because the usage hook receives no interface language. Chinese system locales use Simplified Chinese, and other locales use English. The provider name and the `local` account marker stay the same across languages.
+Sign-in labels, card buttons and success messages follow Magpie’s interface language where supported. On versions that render only the default button label or success message, those controls follow the system language. Quota details and inline guidance also follow the system language because the usage hook receives no interface language. Chinese system locales use Simplified Chinese, and other locales use English. The provider name and the `local` account marker stay the same across languages.
 
 ## What the card shows
 

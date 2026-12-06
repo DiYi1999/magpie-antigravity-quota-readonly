@@ -330,11 +330,17 @@ test("10. A fresh plugin installation restores settings while preserving later u
   run(first, `
     const card = await usage();
     const [button] = card.actions;
+    assert.equal(button.label, "启用本地采集");
+    assert.equal(button.labels.en, "Enable local collection");
+    assert.equal(button.labels.ja, button.labels.en);
+    assert.equal(button.labels.de, button.labels.en);
     assert.equal(button.labels.zh, "启用本地采集");
     assert.equal(button.confirm, undefined);
     assert.match(card.windows.at(-2).display, /settings.json.*移除.*停用并恢复agy设置/);
     assert.match(card.windows.at(-1).display, /CLI.*桌面客户端或 IDE/);
-    assert.match((await action("enable")).messages.zh, /写入 agy/);
+    const result = await action("enable");
+    assert.match(result.message, /写入 agy/);
+    assert.match(result.messages.en, /statusLine/);
   `);
   const installed = JSON.parse(fs.readFileSync(settingsFile, "utf8"));
   assert.ok(!installed.statusLine.command.includes("first"));
@@ -344,6 +350,8 @@ test("10. A fresh plugin installation restores settings while preserving later u
   }));
   run(second, `
     const [button] = (await usage()).actions;
+    assert.equal(button.label, "停用并恢复agy设置");
+    assert.equal(button.labels.en, "Disable and restore agy settings");
     assert.equal(button.labels["zh-TW"], "停用并恢复agy设置");
     await assert.rejects(() => action("restore"), /状态栏设置已被修改/);
   `);
