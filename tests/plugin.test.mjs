@@ -314,9 +314,12 @@ test("10. A fresh plugin installation restores settings while preserving later u
     assert.equal(result.status, 0, result.error?.message || result.stderr);
   };
   run(first, `
-    const [button] = (await usage()).actions;
+    const card = await usage();
+    const [button] = card.actions;
     assert.equal(button.label, "启用本地采集");
-    assert.match(button.confirm, /移除.*停用并恢复agy设置/);
+    assert.equal(button.confirm, undefined);
+    assert.match(card.windows.at(-2).display, /settings.json.*移除.*停用并恢复agy设置/);
+    assert.match(card.windows.at(-1).display, /CLI.*桌面客户端或 IDE/);
     assert.match((await action("enable")).message, /写入 agy/);
   `);
   const installed = JSON.parse(fs.readFileSync(settingsFile, "utf8"));
@@ -335,7 +338,7 @@ test("10. A fresh plugin installation restores settings while preserving later u
     assert.equal(auth.methods[1].labels.zh, "自定义本地缓存路径");
     const [button] = (await usage()).actions;
     assert.equal(button.label, "Disable and restore agy settings");
-    assert.match(button.confirm, /Close all agy sessions/);
+    assert.equal(button.confirm, undefined);
     await assert.rejects(() => action("restore"), /edited after setup/);
   `, "ja_JP.UTF-8");
   assert.equal(JSON.parse(fs.readFileSync(settingsFile, "utf8")).statusLine.padding, 5);
@@ -344,7 +347,7 @@ test("10. A fresh plugin installation restores settings while preserving later u
     assert.match((await action("restore")).message, /original agy status line was restored/);
     const [button] = (await usage()).actions;
     assert.equal(button.label, "Enable local collection");
-    assert.match(button.confirm, /settings.json.*Before removing this plugin/);
+    assert.equal(button.confirm, undefined);
     await action("restore");
   `, "en_US.UTF-8");
   assert.deepEqual(JSON.parse(fs.readFileSync(settingsFile, "utf8")), {
@@ -418,22 +421,23 @@ test("Usage cards distinguish quota, expired snapshots and session-only metrics"
     },
   });
   const state = saveSnapshot(snapshot, { cacheFile });
+  assert.equal(state.lastGood.session.contextSize, undefined);
+  assert.equal(state.lastGood.session.cacheReadTokens, undefined);
   const usage = formatMagpieUsage(state, { locale: "zh-TW" });
   const english = formatMagpieUsage(state, { nowMs: Date.now() + 300000, locale: "fr-FR" });
   assert.equal(english.user, usage.user);
   assert.match(english.windows[0].display, /Remaining in snapshot 10%.*Reset time has passed/);
-  assert.equal(english.windows[2].name, "Session context");
-  assert.match(english.windows.at(-1).display, /Gemini · High effort/);
+  assert.deepEqual(english.windows.slice(2).map((window) => window.name), ["Session cost", "Local snapshot"]);
+  assert.match(english.windows.at(-1).display, / · Gemini$/);
   assert.equal(usage.windows[0].used, undefined);
   assert.match(usage.windows[0].display, /快照剩余 10%.*重置时间已过/);
   assert.equal(usage.windows[1].used, 10);
   assert.equal(usage.windows[1].resetsAt, "2099-12-15T08:00:00.000Z");
   assert.match(usage.windows[1].display, /42/);
   assert.equal(usage.user, "local");
-  assert.match(usage.windows.at(-1).display, /Gemini · 高推理强度/);
+  assert.match(usage.windows.at(-1).display, / · Gemini$/);
   assert.equal(usage.windows[2].aside, true);
-  assert.match(usage.windows[2].display, /40%.*11.*22.*33/);
-  assert.match(usage.windows[3].display, /0.12.*估算/);
+  assert.match(usage.windows[2].display, /0.12.*估算/);
   assert.equal(usage.resets, undefined);
   assert.doesNotMatch(fs.readFileSync(cacheFile, "utf8"), /private/);
 });

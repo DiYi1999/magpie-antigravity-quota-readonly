@@ -66,16 +66,16 @@ If an enabled card shows no data, open a fresh interactive `agy` session. The ca
 
 1. In **Magpie → Plugins**, install `github:DiYi1999/magpie-antigravity-quota-readonly`.
 2. In **Providers**, open **antigravity-quota-readonly** and choose **Activate local usage card**. This only saves a local marker.
-3. Close any running `agy` sessions. In **Usage**, click **Enable local collection** and confirm the `statusLine` change. Use `agy` normally to populate the card.
+3. Close any running `agy` sessions. In **Usage**, click **Enable local collection** to configure `statusLine`, then open a new `agy` session. The card shows the settings and removal instructions next to the collection controls.
 
-Card buttons require Magpie `0.1.5169` or newer. If Magpie asks for a key, choose **Custom local cache path** and enter `local`. No Google login is required. The deployed hook and recovery record live independently of the plugin installation folder.
+Card buttons require Magpie `0.1.5169` or newer. Magpie requires a provider account to show the card, and activation only saves a local marker. In **Providers**, **Custom local cache path** accepts a local `quota-cache.json` path or `local` for the default cache. The Usage card’s action API provides buttons only. The deployed hook and recovery record live independently of the plugin installation folder.
 
-Provider sign-in labels follow Magpie’s interface language. Usage text, action buttons and confirmation messages use Chinese in a Chinese host locale and English otherwise. The provider name and the `local` account marker stay the same across languages.
+Provider sign-in labels follow Magpie’s interface language. Usage text, action buttons and inline guidance use Chinese in a Chinese host locale and English otherwise. The provider name and the `local` account marker stay the same across languages.
 
 ## What the card shows
 
 - Subscription tier, capture age, and each active quota window with remaining share or amount, window length when identifiable, and the reported reset time. When the reset time passes, the last reading is marked as a snapshot awaiting an update. Magpie records the percentage readings for its native history.
-- When supplied, the active model and effort, transcript-free context utilization, input/output and last-call cache tokens, and CLI-reported session cost. Session cost is separate from subscription quota. Reset cards, credits settings, and whole-window token or price estimates require information beyond the `statusLine` snapshot.
+- A compact snapshot row shows its age and, when available, the active model. The card also shows last-call input/output tokens and CLI-reported session cost when supplied. Session cost is separate from subscription quota.
 
 ## Optional command-line setup and manual import
 

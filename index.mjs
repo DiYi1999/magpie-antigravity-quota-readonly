@@ -5,8 +5,8 @@ import { getLocale, messages, methodLabel } from "./lib/i18n.mjs";
 const locale = getLocale();
 const text = messages(locale);
 const collectionActions = {
-  enable: { id: "enable", label: text.enable, confirm: `${text.enableConfirm} ${text.removeReminder}` },
-  restore: { id: "restore", label: text.restore, confirm: text.restoreConfirm },
+  enable: { id: "enable", label: text.enable },
+  restore: { id: "restore", label: text.restore },
 };
 
 export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ magpie } = {}) => ({
@@ -52,8 +52,11 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ magpie } = {}) => (
       if (waiting && state.capture) waiting.display = text.capture[state.capture];
       return {
         ...usage,
-        windows: state.canRestore ? usage.windows : [
-          { name: text.collection, display: text.inactive, aside: true }, ...usage.windows,
+        windows: [
+          ...(state.canRestore ? [] : [{ name: text.collection, display: text.inactive, aside: true }]),
+          ...usage.windows,
+          { name: text.settingsNote, display: text.settingsHelp, aside: true },
+          { name: text.scopeNote, display: text.scopeHelp, aside: true },
         ],
         actions: [state.canRestore ? collectionActions.restore : collectionActions.enable],
       };
@@ -62,7 +65,7 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ magpie } = {}) => (
       if (id !== "enable" && id !== "restore") throw new Error(text.unknownAction);
       const result = id === "enable" ? installStatusLine() : uninstallStatusLine();
       if (!result.ok) throw new Error(result.error);
-      if (id === "enable") return { message: `${text.enabled} ${text.removeReminder}` };
+      if (id === "enable") return { message: text.enabled };
       return { message: result.restored === "untouched" ? text.kept : text.restored };
     },
   },
