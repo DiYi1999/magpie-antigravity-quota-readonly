@@ -163,7 +163,7 @@ test("06. A missing custom cache never falls back to the default snapshot", asyn
   assert.equal(resolveCacheFileFromAuth({ key: cacheFile }), cacheFile);
   const usage = await readUsageForMagpie(async () => ({ type: "api", key: cacheFile }), { locale: "zh-CN" });
   assert.equal(usage.windows.length, 1);
-  assert.match(usage.windows[0].display, /等待 agy/);
+  assert.match(usage.windows[0].display, /等待 agy.*桌面客户端聊天不会提供快照/);
   if (process.platform === "win32") {
     const unc = await readUsageForMagpie(async () => ({ key: "\\\\quota-test\\share\\cache.json" }), { locale: "en-US" });
     assert.match(unc.error, /local quota cache/);
@@ -227,7 +227,7 @@ test("08. Reinstall preserves HUD settings and uninstall restores boolean, null 
 
 test("09. Installed launcher and quoted HUD command work through the platform shell", (t) => {
   const parent = makeTempDir(t);
-  const dir = path.join(parent, "cache with spaces");
+  const dir = path.join(parent, "本地 cache with spaces");
   fs.mkdirSync(dir);
   const settingsFile = path.join(dir, "settings.json");
   const wrapperStateFile = path.join(dir, "wrapper-state.json");
@@ -238,19 +238,40 @@ test("09. Installed launcher and quoted HUD command work through the platform sh
   fs.writeFileSync(settingsFile, JSON.stringify({ statusLine: { command: [process.execPath, hud].map(quote).join(" ") } }));
   const installed = installStatusLine({ settingsFile, wrapperStateFile, cacheDir: dir });
   assert.equal(installed.ok, true, installed.error);
+  const state = () => getStatusLineState({ settingsFile, wrapperStateFile, cacheDir: dir });
+  assert.equal(state().capture, "notInvoked");
+  assert.equal(fs.existsSync(path.join(dir, "quota-cache.json")), false);
   const opts = {
     cwd: dir,
     env: { ...process.env, MAGPIE_ANTIGRAVITY_QUOTA_READONLY_CACHE_DIR: dir,
-      MAGPIE_ANTIGRAVITY_QUOTA_READONLY_NESTED: "0", AGY_HUD_NESTED: "0" },
+      MAGPIE_ANTIGRAVITY_QUOTA_READONLY_NESTED: "0", AGY_HUD_NESTED: "1" },
     input: '{"quota":{"gemini-5h":{"remaining_fraction":0.6}}}',
     encoding: "utf8", timeout: 5000, windowsVerbatimArguments: isWin, windowsHide: true,
   };
-  const run = isWin
-    ? spawnSync("cmd.exe", ["/d", "/c", installed.command], opts)
-    : spawnSync("/bin/sh", ["-c", installed.command], opts);
+  const launch = (input) => isWin
+    ? spawnSync("cmd.exe", ["/d", "/c", installed.command], { ...opts, input })
+    : spawnSync("/bin/sh", ["-c", installed.command], { ...opts, input });
+  const withoutQuota = launch('{"product":"antigravity","quota":{}}');
+  assert.equal(state().capture, "noQuota", withoutQuota.error?.message || withoutQuota.stderr);
+  launch('{"incomplete":');
+  assert.equal(state().capture, "invalidInput");
+  const run = launch(opts.input);
   assert.equal(run.status, 0, run.error?.message || run.stderr);
   assert.equal(run.stdout.trim(), "HUD 0.6");
+  assert.equal(state().capture, "saved");
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir, "quota-cache.json"), "utf8")).lastGood.buckets["gemini-5h"].remainingFraction, 0.6);
+});
+
+test("A launcher that fails the local probe leaves agy settings untouched", (t) => {
+  const dir = makeTempDir(t);
+  const settingsFile = path.join(dir, "settings.json");
+  const wrapperStateFile = path.join(dir, "wrapper-state.json");
+  const original = '{"theme":"current","statusLine":{"command":"user-hud"}}\n';
+  fs.writeFileSync(settingsFile, original);
+  const result = installStatusLine({ settingsFile, wrapperStateFile, execPath: path.join(dir, "missing-runtime.exe") });
+  assert.equal(result.ok, false);
+  assert.equal(fs.readFileSync(settingsFile, "utf8"), original);
+  assert.equal(fs.existsSync(path.join(dir, "hook", "wrapper-state.json")), false);
 });
 
 test("10. A fresh plugin installation restores settings while preserving later user edits", async (t) => {

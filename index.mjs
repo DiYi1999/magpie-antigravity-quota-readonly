@@ -48,6 +48,8 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ magpie } = {}) => (
       if (!magpie?.cardActions) return usage;
       const state = getStatusLineState();
       if (state.error) return { ...usage, error: state.error };
+      const waiting = usage.windows.find((window) => window.display === text.waiting);
+      if (waiting && state.capture) waiting.display = text.capture[state.capture];
       return {
         ...usage,
         windows: state.canRestore ? usage.windows : [

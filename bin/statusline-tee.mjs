@@ -4,13 +4,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { getCacheFile, getWrapperStateFile } from "../lib/paths.mjs";
-import { extractSnapshot, saveSnapshot, stripBom } from "../lib/cache.mjs";
+import { atomicWriteJson, extractSnapshot, saveSnapshot, stripBom } from "../lib/cache.mjs";
 
 function isNestedCall() {
-  return (
-    process.env.MAGPIE_ANTIGRAVITY_QUOTA_READONLY_NESTED === "1" ||
-    process.env.AGY_HUD_NESTED === "1"
-  );
+  return process.env.MAGPIE_ANTIGRAVITY_QUOTA_READONLY_NESTED === "1";
 }
 
 function sameFilePath(a, b) {
@@ -109,6 +106,20 @@ function readManagedState() {
   return state;
 }
 
+function recordCapture(status) {
+  const file = fileURLToPath(new URL("../capture-status.json", import.meta.url));
+  try {
+    try {
+      if (JSON.parse(fs.readFileSync(file, "utf8")).status === status) return;
+    } catch {
+      // The first invocation creates the diagnostic record.
+    }
+    atomicWriteJson(file, { status }, { silentOnBusy: true });
+  } catch {
+    // Diagnostics must not interrupt the terminal HUD.
+  }
+}
+
 function forwardToChained(chainedCommand, rawInput) {
   if (!chainedCommand) return null;
   const res = spawnSync(chainedCommand, {
@@ -145,18 +156,25 @@ async function main() {
     const managed = process.argv[2] === "--managed" ? readManagedState() : null;
     const raw = await readCompleteJson(process.stdin, 800);
     const cleaned = stripBom(raw).trim();
-    let snapshot = null;
-    if (cleaned) {
-      try {
-        const parsed = JSON.parse(cleaned);
-        snapshot = extractSnapshot(parsed, "statusline");
-        if (snapshot) {
-          saveSnapshot(snapshot, { cacheFile: managed?.cacheFile ?? getCacheFile(), silentOnBusy: true });
-        }
-      } catch {
-        // ignore parse failure
-      }
+    // The installer verifies the real launcher without touching the cache or forwarding to a HUD.
+    if (managed && process.env.MAGPIE_ANTIGRAVITY_QUOTA_HOOK_CHECK === "1") {
+      if (JSON.parse(cleaned)?.probe === "statusline") process.stdout.write("magpie-statusline-ok\n");
+      return;
     }
+    let snapshot = null;
+    let status = "invalidInput";
+    try {
+      const parsed = JSON.parse(cleaned);
+      snapshot = extractSnapshot(parsed, "statusline");
+      status = snapshot ? "writeFailed" : "noQuota";
+      if (snapshot) {
+        const saved = saveSnapshot(snapshot, { cacheFile: managed?.cacheFile ?? getCacheFile(), silentOnBusy: true });
+        if (saved.lastGood?.updatedAt === snapshot.updatedAt) status = "saved";
+      }
+    } catch {
+      // Keep forwarding the input to the user's original HUD.
+    }
+    if (managed) recordCapture(status);
 
     const chained = managed ? managed.chainedCommand : readChainedCommand();
     if (chained) {
