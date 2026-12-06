@@ -1,6 +1,15 @@
 import { PROVIDER_ID, PROVIDER_NAME, readUsageForMagpie } from "./lib/usage.mjs";
+import { getStatusLineState, installStatusLine, uninstallStatusLine } from "./lib/statusline-setup.mjs";
+import { getLocale, messages, methodLabel } from "./lib/i18n.mjs";
 
-export const MagpieAntigravityQuotaReadOnlyPlugin = async () => ({
+const locale = getLocale();
+const text = messages(locale);
+const collectionActions = {
+  enable: { id: "enable", label: text.enable, confirm: `${text.enableConfirm} ${text.removeReminder}` },
+  restore: { id: "restore", label: text.restore, confirm: text.restoreConfirm },
+};
+
+export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ magpie } = {}) => ({
   config: async (cfg) => {
     cfg.provider ??= {};
     cfg.provider[PROVIDER_ID] ??= {
@@ -13,10 +22,17 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async () => ({
   auth: {
     provider: PROVIDER_ID,
     keepAlive: false,
+    single: true,
     methods: [
       {
         type: "api",
-        label: "Local cache tag or file path (No Google OAuth)",
+        ...methodLabel("activate"),
+        keyless: true,
+        authorize: async () => ({ type: "success", key: "local" }),
+      },
+      {
+        type: "api",
+        ...methodLabel("customCache"),
         placeholder: "local",
       },
     ],
@@ -27,7 +43,26 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async () => ({
         );
       },
     }),
-    usage: async (getAuth) => readUsageForMagpie(getAuth),
+    usage: async (getAuth) => {
+      const usage = await readUsageForMagpie(getAuth, { locale });
+      if (!magpie?.cardActions) return usage;
+      const state = getStatusLineState();
+      if (state.error) return { ...usage, error: state.error };
+      return {
+        ...usage,
+        windows: state.canRestore ? usage.windows : [
+          { name: text.collection, display: text.inactive, aside: true }, ...usage.windows,
+        ],
+        actions: [state.canRestore ? collectionActions.restore : collectionActions.enable],
+      };
+    },
+    action: async (_getAuth, _provider, { id }) => {
+      if (id !== "enable" && id !== "restore") throw new Error(text.unknownAction);
+      const result = id === "enable" ? installStatusLine() : uninstallStatusLine();
+      if (!result.ok) throw new Error(result.error);
+      if (id === "enable") return { message: `${text.enabled} ${text.removeReminder}` };
+      return { message: result.restored === "untouched" ? text.kept : text.restored };
+    },
   },
   "provider.models": async () => ({}),
 });

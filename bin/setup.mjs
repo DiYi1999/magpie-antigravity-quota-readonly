@@ -26,8 +26,8 @@ if (cmd === "install") {
   if (res.chained) {
     console.log("[ok] existing statusLine HUD preserved via transparent chaining.");
   }
-  console.log("[note] Keep this repository directory intact so agy can execute bin/statusline-tee.mjs.");
-  console.log("[next] In Magpie: Providers -> Add Antigravity (Read-Only) -> enter 'local' -> open Usage page!");
+  console.log("[note] The hook and its recovery record live separately from the repository.");
+  console.log("[next] In Magpie: Providers -> antigravity-quota-readonly -> activate the local usage card.");
 } else if (cmd === "uninstall") {
   const res = uninstallStatusLine();
   console.log(res.ok ? `[ok] statusLine restored (${res.restored})` : `[error] ${res.error}`);

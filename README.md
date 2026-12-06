@@ -24,7 +24,7 @@ Google Gemini and Antigravity strictly prohibit reverse-proxying subscription mo
 - **Passive quota capture** uses Antigravity's official `statusLine` input. Magpie reads the sanitized local snapshot. The plugin sends zero model requests and runs zero `agy /usage` queries.
 - **Native Magpie Usage Integration**: Renders Antigravity quota rings directly inside Magpie's built-in **Usage** page and tray menu — no separate dashboard required.
 - **Zero Models Exposed**: Exposes `0` models to Magpie (`models: {}`) and blocks all inference `fetch` calls, so it never appears in Agent model pickers.
-- **Transparent HUD Compatibility & Privacy**: Automatically backs up `settings.json`, chains seamlessly with existing `statusLine` HUDs (e.g., `agy-hud`, `agy-powerline`), and strips sensitive fields (`email`, `session_id`, `conversation_id`, `transcript_path`, `cwd`, `vcs`) before saving locally.
+- **HUD compatibility and privacy**. Setup saves the original `statusLine` value and can chain an existing enabled HUD. The cache keeps quota and selected usage metrics and omits email, conversation identifiers and titles, transcript paths, and workspace paths.
 
 ### 4. Technical Approach
 Instead of proxying APIs or polling `agy /usage`, this plugin separates **quota collection** from **Magpie display** using strictly local, passive mechanics:
@@ -37,11 +37,11 @@ bin/statusline-tee.mjs  ──►  Sanitized local JSON cache (atomic write)
                                       │
                                       │  (pure local file read — 0 network, 0 CLI subprocesses)
                                       ▼
-Magpie Usage Page & Tray  ◄──  Zero-model read-only provider (`magpie-antigravity-quota-readonly`)
+Magpie Usage Page & Tray  ◄──  Zero-model read-only provider (`antigravity-quota-readonly`)
 ```
 
 - **Passive Official `statusLine` Hook**: Whenever you normally use the official `agy` CLI, its built-in `statusLine` hook pushes the current quota snapshot to `bin/statusline-tee.mjs`, which strips PII and atomically writes a tiny local JSON cache.
-- **Pure Local File Read in Magpie**: Magpie's `auth.usage()` hook only reads that local JSON file. No matter how frequently Magpie refreshes its Usage page or tray, it generates **0 network requests** and spawns **0 `agy` subprocesses**.
+- **Local reads in Magpie**. Card refreshes read the local snapshot and hook state. Refreshing makes zero upstream requests and starts zero `agy` subprocesses.
 - **Optional User-Initiated Import (Option C)**: If you haven't chatted in `agy` recently, you can manually run `agy usage --output-format json` in your own terminal and pipe it into the local cache.
 
 ---
@@ -54,52 +54,28 @@ Magpie Usage Page & Tray  ◄──  Zero-model read-only provider (`magpie-anti
 | Accesses Google OAuth tokens | Often yes | **No (local placeholder sign-in only)** |
 | Background `agy /usage` polling | Yes (risk of anti-abuse triggers) | **No (`0` subprocesses from Magpie)** |
 | Network requests from Magpie | Yes | **Zero (reads local JSON file only)** |
-| Shows in Magpie native Usage & Tray | Varies / blocked on `agy-cli` | **Yes (native quota rings)** |
+| Magpie Usage page and tray | Depends on plugin | **Native quota windows, reset times and history as Magpie records readings** |
 
 ---
 
-## Quick Start (3 Steps)
+## Install and enable local collection
 
-### 1. Clone to a Permanent Folder & Mount the Official `statusLine` Hook
+1. In **Magpie → Plugins**, install `github:DiYi1999/magpie-antigravity-quota-readonly`.
+2. In **Providers**, open **antigravity-quota-readonly** and choose **Activate local usage card**. This only saves a local marker.
+3. Close any running `agy` sessions. In **Usage**, click **Enable local collection** and confirm the `statusLine` change. Use `agy` normally to populate the card.
 
-> **Important**: `npm run setup` registers the absolute path of `bin/statusline-tee.mjs` inside `agy`'s `settings.json`. Clone this repository into a permanent directory and **do not delete or move the folder** after setup.
+Card buttons require Magpie `0.1.5169` or newer. If Magpie asks for a key, choose **Custom local cache path** and enter `local`. No Google login is required. The deployed hook and recovery record live independently of the plugin installation folder.
 
-```bash
-git clone https://github.com/DiYi1999/magpie-antigravity-quota-readonly.git
-cd magpie-antigravity-quota-readonly
+Provider sign-in labels follow Magpie’s interface language. Usage text, action buttons and confirmation messages use Chinese in a Chinese host locale and English otherwise. The provider name and the `local` account marker stay the same across languages.
 
-# Verify all tests pass locally (Node.js 18+)
-npm test
+## What the card shows
 
-# Mount the official agy statusLine hook (backs up settings.json & preserves existing HUDs)
-npm run setup
-```
+- Subscription tier, capture age, and each active quota window with remaining share or amount, window length when identifiable, and the reported reset time. When the reset time passes, the last reading is marked as a snapshot awaiting an update. Magpie records the percentage readings for its native history.
+- When supplied, the active model and effort, transcript-free context utilization, input/output and last-call cache tokens, and CLI-reported session cost. Session cost is separate from subscription quota. Reset cards, credits settings, and whole-window token or price estimates require information beyond the `statusLine` snapshot.
 
-### 2. Install into Magpie
+## Optional command-line setup and manual import
 
-Install from your local cloned folder (recommended):
-
-```bash
-magpie plugin add /absolute/path/to/magpie-antigravity-quota-readonly
-```
-
-Or install the Magpie plugin directly from GitHub (you still need a local checkout or hook setup once to feed the local cache):
-
-```bash
-magpie plugin add github:DiYi1999/magpie-antigravity-quota-readonly
-```
-
-### 3. Activate the Local Read-Only Card in Magpie
-
-1. Open Magpie → **Providers** → select **Antigravity (Read-Only)** and click **Sign in**.
-2. Enter `local` (or a custom path to your `quota-cache.json`) and save — no Google account login is required.
-3. Open **Usage** (or the tray menu). After your next chat in `agy`, your Antigravity quota rings appear alongside your other subscriptions.
-
----
-
-## Optional: Manual Terminal Import (Option C)
-
-If you haven't used `agy` recently and want to update the local snapshot manually from your own terminal:
+From a local copy, run `npm run setup` to enable the hook, `npm run doctor` to check it, or `npm run uninstall-hook` to restore it. For a one-time snapshot from your terminal:
 
 ```bash
 # agy >= 1.5.22
@@ -109,27 +85,14 @@ agy usage --output-format json | node bin/setup.mjs import
 agy -p "/usage" --output-format json | node bin/setup.mjs import
 ```
 
-Inspect your current setup and preview the parsed card anytime:
+## Restore settings and remove the plugin
 
-```bash
-npm run doctor
-```
+Close running `agy` sessions, click **Disable and restore agy settings** on the Usage card, and wait for success. Then remove the plugin from Magpie. Restoration leaves other current settings and any replacement HUD in place. If the installed `statusLine` still points at the hook but its settings have changed, restoration reports the conflict and keeps the recovery record. Preserve your edits by switching to your own HUD first, or revert the conflicting `statusLine` edits and retry.
 
----
+If you removed the plugin first, install it again and activate the same provider if needed. You can then restore from the Usage card on the same machine and user profile, provided the local recovery record is intact. Magpie's Remove button does not run the restoration step.
 
-## Local Files & Uninstallation
-
-- **Local Cache File** (PII stripped before write):
-  - Windows: `%LOCALAPPDATA%\magpie-antigravity-quota-readonly\quota-cache.json`
-  - macOS / Linux: `~/.cache/magpie-antigravity-quota-readonly/quota-cache.json` (or `$XDG_CACHE_HOME/magpie-antigravity-quota-readonly/quota-cache.json`)
-- **Modified Only During `npm run setup` / `npm run uninstall-hook`**:
-  - `~/.gemini/antigravity-cli/settings.json` (dual backups saved automatically before modification)
-
-To cleanly remove the hook and restore your original `agy` `statusLine` configuration:
-
-```bash
-npm run uninstall-hook
-```
+- **Hook and recovery record**. Windows uses `%LOCALAPPDATA%\magpie-antigravity-quota-readonly\hook`. macOS and Linux use `~/.local/share/magpie-antigravity-quota-readonly/hook` or `$XDG_DATA_HOME/magpie-antigravity-quota-readonly/hook`.
+- **Quota snapshot**. Windows uses `%LOCALAPPDATA%\magpie-antigravity-quota-readonly\quota-cache.json`. macOS and Linux use `~/.cache/magpie-antigravity-quota-readonly/quota-cache.json` or the equivalent location under `$XDG_CACHE_HOME`. You can delete the snapshot after restoring settings if you no longer need it.
 
 ## License
 

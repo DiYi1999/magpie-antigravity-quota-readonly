@@ -100,6 +100,15 @@ function readChainedCommand(wrapperStateFile = getWrapperStateFile()) {
   }
 }
 
+function readManagedState() {
+  const file = new URL("../wrapper-state.json", import.meta.url);
+  const state = JSON.parse(fs.readFileSync(file, "utf8"));
+  if (typeof state.cacheFile !== "string" || !path.isAbsolute(state.cacheFile)) {
+    throw new Error("Invalid managed hook cache path");
+  }
+  return state;
+}
+
 function forwardToChained(chainedCommand, rawInput) {
   if (!chainedCommand) return null;
   const res = spawnSync(chainedCommand, {
@@ -133,6 +142,7 @@ function formatCompactLine(snapshot) {
 async function main() {
   if (isNestedCall()) return;
   try {
+    const managed = process.argv[2] === "--managed" ? readManagedState() : null;
     const raw = await readCompleteJson(process.stdin, 800);
     const cleaned = stripBom(raw).trim();
     let snapshot = null;
@@ -141,14 +151,14 @@ async function main() {
         const parsed = JSON.parse(cleaned);
         snapshot = extractSnapshot(parsed, "statusline");
         if (snapshot) {
-          saveSnapshot(snapshot, { cacheFile: getCacheFile(), silentOnBusy: true });
+          saveSnapshot(snapshot, { cacheFile: managed?.cacheFile ?? getCacheFile(), silentOnBusy: true });
         }
       } catch {
         // ignore parse failure
       }
     }
 
-    const chained = readChainedCommand(getWrapperStateFile());
+    const chained = managed ? managed.chainedCommand : readChainedCommand();
     if (chained) {
       const forwarded = forwardToChained(chained, raw);
       if (forwarded !== null) {

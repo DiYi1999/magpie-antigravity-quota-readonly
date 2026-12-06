@@ -10,7 +10,7 @@ import * as entry from "../index.mjs";
 import { PROVIDER_ID, PROVIDER_NAME, readUsageForMagpie, resolveCacheFileFromAuth } from "../lib/usage.mjs";
 import { APP_DIR_NAME } from "../lib/paths.mjs";
 import { extractSnapshot, saveSnapshot, formatMagpieUsage, importManualJson } from "../lib/cache.mjs";
-import { installStatusLine, uninstallStatusLine } from "../lib/statusline-setup.mjs";
+import { getStatusLineState, installStatusLine, uninstallStatusLine } from "../lib/statusline-setup.mjs";
 import { readCompleteJson } from "../bin/statusline-tee.mjs";
 
 function makeTempDir(t) {
@@ -80,10 +80,10 @@ test("02. Maps local statusLine snapshot to Magpie native Usage windows & strips
   const diskRaw = fs.readFileSync(cacheFile, "utf8");
   assert.doesNotMatch(diskRaw, /private@example\.com|sess-secret|secret\/project/);
 
-  const usage = await readUsageForMagpie(async () => ({ type: "api", key: cacheFile }));
+  const usage = await readUsageForMagpie(async () => ({ type: "api", key: cacheFile }), { locale: "zh-CN" });
   assert.equal(usage.plan, "Google AI Pro");
   assert.equal(usage.signIn, undefined);
-  assert.equal(usage.windows.length, 3);
+  assert.equal(usage.windows.filter((window) => !window.aside).length, 3);
 
   const g5 = usage.windows.find((w) => w.name === "Gemini 5h");
   assert.equal(g5.used, 40);
@@ -148,7 +148,7 @@ test("05. statusLine install/uninstall chains existing HUD and restores cleanly"
   const inst = installStatusLine({ settingsFile, wrapperStateFile, cacheDir: tmp });
   assert.equal(inst.ok, true);
   assert.equal(inst.chained, true);
-  assert.ok(fs.existsSync(`${settingsFile}.magpie-antigravity-quota-readonly.original.bak`));
+  assert.ok(fs.existsSync(path.join(tmp, "hook", "wrapper-state.json")));
 
   const uninst = uninstallStatusLine({ settingsFile, wrapperStateFile });
   assert.equal(uninst.ok, true);
@@ -161,11 +161,11 @@ test("05. statusLine install/uninstall chains existing HUD and restores cleanly"
 test("06. A missing custom cache never falls back to the default snapshot", async (t) => {
   const cacheFile = path.join(makeTempDir(t), "missing.json");
   assert.equal(resolveCacheFileFromAuth({ key: cacheFile }), cacheFile);
-  const usage = await readUsageForMagpie(async () => ({ type: "api", key: cacheFile }));
-  assert.deepEqual(usage.windows, []);
-  assert.match(usage.user, /Waiting for agy/);
+  const usage = await readUsageForMagpie(async () => ({ type: "api", key: cacheFile }), { locale: "zh-CN" });
+  assert.equal(usage.windows.length, 1);
+  assert.match(usage.windows[0].display, /等待 agy/);
   if (process.platform === "win32") {
-    const unc = await readUsageForMagpie(async () => ({ key: "\\\\quota-test\\share\\cache.json" }));
+    const unc = await readUsageForMagpie(async () => ({ key: "\\\\quota-test\\share\\cache.json" }), { locale: "en-US" });
     assert.match(unc.error, /local quota cache/);
   }
 });
@@ -181,8 +181,8 @@ test("07. Relative reset times, amount-only quotas and disabled updates are show
   const state = saveSnapshot(extractSnapshot({ quota: {
     "gemini-weekly": { disabled: true },
   } }), { cacheFile });
-  const { windows } = formatMagpieUsage(state);
-  assert.deepEqual(windows.map((win) => win.name), ["Gemini 5h", "3P Weekly"]);
+  const { windows } = formatMagpieUsage(state, { locale: "zh-CN" });
+  assert.deepEqual(windows.map((win) => win.name), ["Gemini 5h", "3P Weekly", "本地快照"]);
   assert.ok(Date.parse(windows[0].resetsAt) >= before + 120000);
   assert.equal(windows[1].used, undefined);
   assert.match(windows[1].display, /120/);
@@ -216,7 +216,7 @@ test("08. Reinstall preserves HUD settings and uninstall restores boolean, null 
   }
 
   assert.equal(installStatusLine(options).ok, true);
-  fs.unlinkSync(wrapperStateFile);
+  fs.unlinkSync(path.join(dir, "hook", "wrapper-state.json"));
   const installed = fs.readFileSync(settingsFile, "utf8");
   assert.equal(uninstallStatusLine(options).ok, false);
   assert.equal(fs.readFileSync(settingsFile, "utf8"), installed);
@@ -251,4 +251,164 @@ test("09. Installed launcher and quoted HUD command work through the platform sh
   assert.equal(run.status, 0, run.error?.message || run.stderr);
   assert.equal(run.stdout.trim(), "HUD 0.6");
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir, "quota-cache.json"), "utf8")).lastGood.buckets["gemini-5h"].remainingFraction, 0.6);
+});
+
+test("10. A fresh plugin installation restores settings while preserving later user edits", async (t) => {
+  const dir = makeTempDir(t);
+  const cacheDir = path.join(dir, "data");
+  const settingsFile = path.join(dir, "settings.json");
+  const first = path.join(dir, "first");
+  const second = path.join(dir, "second");
+  const entryFile = fileURLToPath(new URL("../index.mjs", import.meta.url));
+  for (const copy of [first, second]) {
+    fs.mkdirSync(copy);
+    fs.copyFileSync(entryFile, path.join(copy, "index.mjs"));
+    for (const name of ["bin", "lib"]) {
+      fs.cpSync(new URL(`../${name}/`, import.meta.url), path.join(copy, name), { recursive: true });
+    }
+  }
+  const original = { command: "existing-hud", type: "command", enabled: true, padding: 2 };
+  fs.writeFileSync(settingsFile, JSON.stringify({ statusLine: original, theme: "before" }));
+  const run = (dir, scenario, locale = "zh_CN.UTF-8") => {
+    const source = `
+      import assert from "node:assert/strict";
+      import fs from "node:fs";
+      import { MagpieAntigravityQuotaReadOnlyPlugin } from "./index.mjs";
+      const { auth } = await MagpieAntigravityQuotaReadOnlyPlugin({ magpie: { cardActions: true } });
+      const authKey = await auth.methods[0].authorize();
+      const usage = () => auth.usage(async () => authKey);
+      const action = (id) => auth.action(null, null, { id });
+      ${scenario}
+    `;
+    const result = spawnSync(process.execPath, ["--input-type=module", "-"], {
+      cwd: dir,
+      env: { ...process.env, LC_ALL: locale, MAGPIE_ANTIGRAVITY_QUOTA_READONLY_CACHE_DIR: cacheDir,
+        MAGPIE_ANTIGRAVITY_QUOTA_READONLY_SETTINGS_PATH: settingsFile },
+      input: source, encoding: "utf8", timeout: 5000, windowsHide: true,
+    });
+    assert.equal(result.status, 0, result.error?.message || result.stderr);
+  };
+  run(first, `
+    const [button] = (await usage()).actions;
+    assert.equal(button.label, "启用本地采集");
+    assert.match(button.confirm, /移除.*停用并恢复agy设置/);
+    assert.match((await action("enable")).message, /写入 agy/);
+  `);
+  const installed = JSON.parse(fs.readFileSync(settingsFile, "utf8"));
+  assert.ok(!installed.statusLine.command.includes("first"));
+  fs.renameSync(first, path.join(dir, "first-uninstalled"));
+  fs.writeFileSync(settingsFile, JSON.stringify({
+    ...installed, theme: "after", statusLine: { ...installed.statusLine, padding: 5 },
+  }));
+  run(second, `
+    const [button] = (await usage()).actions;
+    assert.equal(button.label, "停用并恢复agy设置");
+    await assert.rejects(() => action("restore"), /状态栏设置已被修改/);
+  `);
+  run(second, `
+    assert.equal(auth.methods[0].label, "Activate local usage card");
+    assert.equal(auth.methods[1].labels.zh, "自定义本地缓存路径");
+    const [button] = (await usage()).actions;
+    assert.equal(button.label, "Disable and restore agy settings");
+    assert.match(button.confirm, /Close all agy sessions/);
+    await assert.rejects(() => action("restore"), /edited after setup/);
+  `, "ja_JP.UTF-8");
+  assert.equal(JSON.parse(fs.readFileSync(settingsFile, "utf8")).statusLine.padding, 5);
+  fs.writeFileSync(settingsFile, JSON.stringify({ ...installed, theme: "after" }));
+  run(second, `
+    assert.match((await action("restore")).message, /original agy status line was restored/);
+    const [button] = (await usage()).actions;
+    assert.equal(button.label, "Enable local collection");
+    assert.match(button.confirm, /settings.json.*Before removing this plugin/);
+    await action("restore");
+  `, "en_US.UTF-8");
+  assert.deepEqual(JSON.parse(fs.readFileSync(settingsFile, "utf8")), {
+    statusLine: original, theme: "after",
+  });
+  assert.equal(fs.existsSync(path.join(cacheDir, "hook", "wrapper-state.json")), false);
+});
+
+test("11. A user's replacement HUD remains intact when local collection is stopped", (t) => {
+  const dir = makeTempDir(t);
+  const settingsFile = path.join(dir, "settings.json");
+  const wrapperStateFile = path.join(dir, "wrapper-state.json");
+  const options = { settingsFile, wrapperStateFile };
+  assert.equal(installStatusLine(options).ok, true);
+  const replacement = '{"statusLine":{"command":"new-user-hud"},"other":true}\n';
+  fs.writeFileSync(settingsFile, replacement);
+  assert.equal(getStatusLineState(options).canRestore, true);
+  assert.equal(uninstallStatusLine(options).restored, "untouched");
+  assert.equal(fs.readFileSync(settingsFile, "utf8"), replacement);
+  assert.equal(getStatusLineState(options).canRestore, false);
+});
+
+test("A settings file created by the hook is removed only if it has no other settings", (t) => {
+  const dir = makeTempDir(t);
+  const settingsFile = path.join(dir, "settings.json");
+  const options = { settingsFile, wrapperStateFile: path.join(dir, "wrapper-state.json") };
+  assert.equal(installStatusLine(options).ok, true);
+  assert.equal(uninstallStatusLine(options).ok, true);
+  assert.equal(fs.existsSync(settingsFile), false);
+  assert.equal(installStatusLine(options).ok, true);
+  const installed = JSON.parse(fs.readFileSync(settingsFile, "utf8"));
+  fs.writeFileSync(settingsFile, JSON.stringify({ ...installed, other: true }));
+  assert.equal(uninstallStatusLine(options).ok, true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(settingsFile, "utf8")), { other: true });
+});
+
+test("A previous release's recovery record remains usable after the plugin moves", (t) => {
+  const dir = makeTempDir(t);
+  const settingsFile = path.join(dir, "settings.json");
+  const wrapperStateFile = path.join(dir, "wrapper-state.json");
+  const command = "old-install-directory/statusline-tee.cmd";
+  const originalStatusLine = { command: "original-hud", stack_with_default: true, padding: 2 };
+  fs.writeFileSync(wrapperStateFile, JSON.stringify({
+    originalStatusLine, chainedCommand: "original-hud", hadStatusLine: true,
+    settingsFile, installedCommand: command,
+  }));
+  fs.writeFileSync(settingsFile, JSON.stringify({
+    statusLine: { type: "command", command, enabled: true, stack_with_default: true, padding: 2 },
+    other: true,
+  }));
+  const options = { settingsFile, wrapperStateFile };
+  assert.equal(getStatusLineState(options).canRestore, true);
+  assert.equal(uninstallStatusLine(options).restored, "previous");
+  assert.deepEqual(JSON.parse(fs.readFileSync(settingsFile, "utf8")), { statusLine: originalStatusLine, other: true });
+});
+
+test("Usage cards distinguish quota, expired snapshots and session-only metrics", (t) => {
+  const cacheFile = path.join(makeTempDir(t), "quota-cache.json");
+  const snapshot = extractSnapshot({
+    email: "private@example.test",
+    conversation_title: "private title",
+    model: { display_name: "Gemini", effort: "high" },
+    context_window: {
+      context_window_size: 100000, used_percentage: 40, total_input_tokens: 11,
+      total_output_tokens: 22, current_usage: { cache_read_input_tokens: 33 },
+    },
+    cost: { total_usd: 0.12, estimated: true },
+    quota: {
+      "gemini-weekly": { remaining_fraction: 0.9, remaining_amount: 42, reset_time: "2099-12-15T08:00:00Z" },
+      "gemini-5h": { remaining_fraction: 0.1, reset_time: "2025-10-01T08:00:00Z" },
+    },
+  });
+  const state = saveSnapshot(snapshot, { cacheFile });
+  const usage = formatMagpieUsage(state, { locale: "zh-TW" });
+  const english = formatMagpieUsage(state, { nowMs: Date.now() + 300000, locale: "fr-FR" });
+  assert.equal(english.user, usage.user);
+  assert.match(english.windows[0].display, /Remaining in snapshot 10%.*Reset time has passed/);
+  assert.equal(english.windows[2].name, "Session context");
+  assert.match(english.windows.at(-1).display, /Gemini · High effort/);
+  assert.equal(usage.windows[0].used, undefined);
+  assert.match(usage.windows[0].display, /快照剩余 10%.*重置时间已过/);
+  assert.equal(usage.windows[1].used, 10);
+  assert.equal(usage.windows[1].resetsAt, "2099-12-15T08:00:00.000Z");
+  assert.match(usage.windows[1].display, /42/);
+  assert.equal(usage.user, "local");
+  assert.match(usage.windows.at(-1).display, /Gemini · 高推理强度/);
+  assert.equal(usage.windows[2].aside, true);
+  assert.match(usage.windows[2].display, /40%.*11.*22.*33/);
+  assert.match(usage.windows[3].display, /0.12.*估算/);
+  assert.equal(usage.resets, undefined);
+  assert.doesNotMatch(fs.readFileSync(cacheFile, "utf8"), /private/);
 });

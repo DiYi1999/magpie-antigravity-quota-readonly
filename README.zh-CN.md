@@ -24,7 +24,7 @@ Google Gemini 与 Antigravity 严禁通过反代等方式将订阅模型转发�
 - **被动采集额度**。插件只接收官方 `statusLine` 输入，Magpie 读取脱敏后的本地快照。插件发起的模型请求和 `agy /usage` 查询均为零。
 - **原生融入 Magpie「用量」页**：直接以 Magpie 原生环形进度条呈现，与其他供应商订阅并排展示，支持托盘快捷查看。
 - **零模型暴露**：向 Magpie 声明暴露 `0` 个模型（`models: {}`）并在 `loader.fetch` 层显式拒绝一切请求，绝不混入任何 Agent 的模型选择器。
-- **无损兼容与隐私脱敏**：一键挂载前自动双重备份 `settings.json`，无损链式兼容既有的 `agy-hud` / `agy-powerline` 状态栏；落盘前严格剥离 `email`、`session_id`、`conversation_id`、`transcript_path`、`cwd`、`vcs` 等敏感字段。
+- **兼容已有 HUD 和保护隐私**。启用前保存原有 `statusLine` 值，原本启用的 HUD 可以继续运行。快照只保存额度和选定的用量指标，省略邮箱、会话标识和标题、记录文件路径及工作区路径。
 
 ### 4. 技术手段
 完全摒弃“模型反代”与“定时轮询 `agy /usage`”，将**数据采集**与**Magpie 展示**彻底解耦为纯本地被动链路：
@@ -37,11 +37,11 @@ bin/statusline-tee.mjs  ──►  脱敏后原子写入本地 JSON 缓存
                                       │
                                       │  （纯读本机文件：0 网络请求、0 子进程启动）
                                       ▼
-Magpie 原生用量页 & 托盘  ◄──  零模型只读插件（`magpie-antigravity-quota-readonly`）
+Magpie 原生用量页 & 托盘  ◄──  零模型只读供应商（`antigravity-quota-readonly`）
 ```
 
 - **仅通过官方 `statusLine` 钩子被动采集**：日常正常使用官方 `agy` 对话时，`agy` 自身生命周期会通过标准输入把当前配额状态推给 `bin/statusline-tee.mjs`，脚本剥离隐私字段后原子写入本地缓存，不产生任何额外网络请求。
-- **Magpie 侧纯读本地缓存文件**：插件的 `auth.usage()` 只读取本地约 1KB 的 JSON 缓存文件；无论 Magpie 用量页或托盘刷新多勤快，对 Google 服务端都是 **0 网络请求、0 `agy` 子进程**。
+- **Magpie 侧只读本地文件**。刷新读取本地快照和钩子状态，向 Google 发起的请求和启动的 `agy` 子进程均为零。
 - **可选手动导入（Option C）**：若很久未在终端使用 `agy`，可由你自己在终端手动跑一次官方命令并将输出管道导入本地缓存，全程无第三方代调争议。
 
 ---
@@ -54,52 +54,28 @@ Magpie 原生用量页 & 托盘  ◄──  零模型只读插件（`magpie-anti
 | 接触 Google OAuth 凭据 | 通常需要 | **否（仅本地占位标签激活卡片）** |
 | 后台轮询 `agy /usage` | 是（存在风控误伤风险） | **否（Magpie 侧 `0` 子进程调用）** |
 | Magpie 侧网络请求 | 有 | **0 请求（纯读本地 JSON 文件）** |
-| Magpie 原生用量页 & 托盘展示 | 部分受限或已被停查 | **原生环形卡片并排展示** |
+| Magpie 用量页和托盘 | 取决于插件 | **原生额度窗口、重置时间和 Magpie 记录的历史走势** |
 
 ---
 
-## 快速上手（3 步）
+## 安装并启用本地采集
 
-### 1. 克隆到固定目录并挂载官方 `statusLine` 钩子
+1. 在 **Magpie → 插件** 中输入 `github:DiYi1999/magpie-antigravity-quota-readonly` 并安装。
+2. 在 **供应商** 中打开 **antigravity-quota-readonly**，选择 **激活本地用量卡片**。这一步只保存本地标记。
+3. 关闭正在运行的 `agy` 会话。在 **用量** 卡片点击 **启用本地采集**，阅读并确认写入说明。下次正常使用 `agy` 时，卡片会收到额度快照。
 
-> **重要提醒**：`npm run setup` 会把仓库里 `bin/statusline-tee.mjs` 的绝对路径写入 `agy` 的 `settings.json`。请将本仓库克隆到一个固定目录，**安装完成后不要删除或移动该目录**。
+卡片按钮需要 Magpie `0.1.5169` 或更新版本。若 Magpie 要求输入密钥，可选择 **自定义本地缓存路径** 并填 `local`。无需登录 Google，也无需手动克隆仓库。钩子和恢复记录存放在独立的本地目录。
 
-```bash
-git clone https://github.com/DiYi1999/magpie-antigravity-quota-readonly.git
-cd magpie-antigravity-quota-readonly
+供应商登录选项跟随 Magpie 的界面语言。用量文案、操作按钮和确认提示在插件宿主的中文环境下显示简体中文，其余语言环境显示英文。供应商名称及 `local` 账户标记在不同语言中一致。
 
-# 运行自动化测试（需 Node.js 18+）
-npm test
+## 用量卡片显示什么
 
-# 一键挂载官方 statusLine 钩子（自动双备份并无损兼容既有 HUD）
-npm run setup
-```
+- 订阅档位、快照采集时间，以及每个可用额度窗口的剩余百分比或数量、可识别的周期长度、重置时间。超过重置时间后会标明旧快照并等待更新。额度走势由 Magpie 根据读取的百分比积累。
+- 官方输入包含数据时，会额外展示当前模型和推理强度、会话上下文占用、输入和输出 token、本次缓存 token，以及 CLI 报告的会话成本。会话成本与订阅额度分别展示。重置卡、积分开关及整个订阅窗口的 token 或价格估算需要其他数据。
 
-### 2. 将插件装入 Magpie
+## 可选的命令行配置和手动导入
 
-推荐直接从本地克隆目录安装：
-
-```bash
-magpie plugin add /绝对路径/magpie-antigravity-quota-readonly
-```
-
-也支持通过 GitHub 远程直装插件本体（仍需在本地保留一次仓库目录并运行 `npm run setup` 以生成本地配额缓存）：
-
-```bash
-magpie plugin add github:DiYi1999/magpie-antigravity-quota-readonly
-```
-
-### 3. 在 Magpie 中激活本地只读卡片
-
-1. 打开 Magpie → 进入 **Providers（供应商）** → 找到 **Antigravity (Read-Only)** 点击登录。
-2. 输入框随便填 `local`（或自定义 `quota-cache.json` 的绝对路径）保存，**无需登录 Google 账号**。
-3. 切到 **用量（Usage）** 页面或点开托盘：下次在终端用 `agy` 正常对话后，AGY 的 5 小时 / 周额度环形卡片就会自动出现并保持更新。
-
----
-
-## 可选：终端手动导入快照（Option C）
-
-如果长时间没在终端打开 `agy`，想手动同步一次最新余额到 Magpie 用量页，可在你自己的终端执行：
+如果使用本地仓库，可以运行 `npm run setup` 启用、`npm run doctor` 自检，或 `npm run uninstall-hook` 恢复。也可以在终端主动导入一次快照。
 
 ```bash
 # agy >= 1.5.22
@@ -109,27 +85,14 @@ agy usage --output-format json | node bin/setup.mjs import
 agy -p "/usage" --output-format json | node bin/setup.mjs import
 ```
 
-随时可以运行自检命令查看钩子挂载状态与 Magpie 卡片预览数据：
+## 恢复设置并移除插件
 
-```bash
-npm run doctor
-```
+关闭运行中的 `agy`，在用量卡片点击 **停用并恢复agy设置**，恢复成功后再去 Magpie 插件页移除。恢复会保留用户后来修改的其他设置和后来换用的 HUD。若 `statusLine` 仍指向采集脚本，但开关或间距等已被修改，插件会提示冲突并保留恢复记录。可先切换为自己的 HUD 来保留当前设置，或撤销与采集脚本相关的修改后重试。
 
----
+如果忘记停用就移除了插件，在同一台机器、同一系统用户下重新安装，按需重新激活供应商后，即可在用量页恢复，前提是本地恢复记录完整。Magpie 的原生「移除」不会执行恢复。
 
-## 本地文件清单与卸载还原
-
-- **本地脱敏缓存文件**：
-  - Windows：`%LOCALAPPDATA%\magpie-antigravity-quota-readonly\quota-cache.json`
-  - macOS / Linux：`~/.cache/magpie-antigravity-quota-readonly/quota-cache.json`（或 `$XDG_CACHE_HOME/magpie-antigravity-quota-readonly/quota-cache.json`）
-- **仅在执行 `npm run setup` / `npm run uninstall-hook` 时读写**：
-  - `~/.gemini/antigravity-cli/settings.json`（修改前自动保留原始备份）
-
-如需卸载并无损恢复你原本的 `agy` `statusLine` 配置，只需执行：
-
-```bash
-npm run uninstall-hook
-```
+- **钩子与恢复记录**。Windows 为 `%LOCALAPPDATA%\magpie-antigravity-quota-readonly\hook`。macOS 和 Linux 为 `~/.local/share/magpie-antigravity-quota-readonly/hook`，设置了 `$XDG_DATA_HOME` 时使用对应目录。
+- **额度快照**。Windows 为 `%LOCALAPPDATA%\magpie-antigravity-quota-readonly\quota-cache.json`。macOS 和 Linux 为 `~/.cache/magpie-antigravity-quota-readonly/quota-cache.json`，设置了 `$XDG_CACHE_HOME` 时使用对应目录。恢复后可按需删除快照。
 
 ## 开源协议
 
