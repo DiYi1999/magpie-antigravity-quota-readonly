@@ -238,6 +238,10 @@ test("09. Installed launcher and quoted HUD command work through the platform sh
   fs.writeFileSync(settingsFile, JSON.stringify({ statusLine: { command: [process.execPath, hud].map(quote).join(" ") } }));
   const installed = installStatusLine({ settingsFile, wrapperStateFile, cacheDir: dir });
   assert.equal(installed.ok, true, installed.error);
+  if (isWin) {
+    assert.match(installed.command, /^powershell\.exe .* -EncodedCommand [A-Za-z0-9+/]+=*$/);
+    assert.doesNotMatch(installed.command, /"/);
+  }
   const state = () => getStatusLineState({ settingsFile, wrapperStateFile, cacheDir: dir });
   assert.equal(state().capture, "notInvoked");
   assert.equal(fs.existsSync(path.join(dir, "quota-cache.json")), false);
@@ -246,7 +250,7 @@ test("09. Installed launcher and quoted HUD command work through the platform sh
     env: { ...process.env, MAGPIE_ANTIGRAVITY_QUOTA_READONLY_CACHE_DIR: dir,
       MAGPIE_ANTIGRAVITY_QUOTA_READONLY_NESTED: "0", AGY_HUD_NESTED: "1" },
     input: '{"quota":{"gemini-5h":{"remaining_fraction":0.6}}}',
-    encoding: "utf8", timeout: 5000, windowsVerbatimArguments: isWin, windowsHide: true,
+    encoding: "utf8", timeout: 5000, windowsHide: true,
   };
   const launch = (input) => isWin
     ? spawnSync("cmd.exe", ["/d", "/c", installed.command], { ...opts, input })
