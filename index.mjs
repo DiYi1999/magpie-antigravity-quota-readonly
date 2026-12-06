@@ -1,12 +1,12 @@
 import { PROVIDER_ID, PROVIDER_NAME, readUsageForMagpie } from "./lib/usage.mjs";
 import { getStatusLineState, installStatusLine, uninstallStatusLine } from "./lib/statusline-setup.mjs";
-import { getLocale, messages, methodLabel } from "./lib/i18n.mjs";
+import { localizedText, messages } from "./lib/i18n.mjs";
 
-const locale = getLocale();
-const text = messages(locale);
+const languageOption = "chinese-usage";
+const usageLocale = (magpie) => magpie?.option?.(PROVIDER_ID, languageOption) === true ? "zh" : "en";
 const collectionActions = {
-  enable: { id: "enable", label: text.enable },
-  restore: { id: "restore", label: text.restore },
+  enable: { id: "enable", ...localizedText("enable") },
+  restore: { id: "restore", ...localizedText("restore") },
 };
 
 export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ magpie } = {}) => ({
@@ -23,16 +23,22 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ magpie } = {}) => (
     provider: PROVIDER_ID,
     keepAlive: false,
     single: true,
+    options: [{
+      key: languageOption,
+      ...localizedText("chineseUsage"),
+      ...localizedText("chineseUsageHelp", "description"),
+      placement: "top",
+    }],
     methods: [
       {
         type: "api",
-        ...methodLabel("activate"),
+        ...localizedText("activate"),
         keyless: true,
         authorize: async () => ({ type: "success", key: "local" }),
       },
       {
         type: "api",
-        ...methodLabel("customCache"),
+        ...localizedText("customCache"),
         placeholder: "local",
       },
     ],
@@ -44,9 +50,12 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ magpie } = {}) => (
       },
     }),
     usage: async (getAuth) => {
+      // The backend hook is shared across windows and receives no UI language.
+      const locale = usageLocale(magpie);
+      const text = messages(locale);
       const usage = await readUsageForMagpie(getAuth, { locale });
       if (!magpie?.cardActions) return usage;
-      const state = getStatusLineState();
+      const state = getStatusLineState({ locale });
       if (state.error) return { ...usage, error: state.error };
       const waiting = usage.windows.find((window) => window.display === text.waiting);
       if (waiting && state.capture) waiting.display = text.capture[state.capture];
@@ -62,11 +71,13 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ magpie } = {}) => (
       };
     },
     action: async (_getAuth, _provider, { id }) => {
+      const locale = usageLocale(magpie);
+      const text = messages(locale);
       if (id !== "enable" && id !== "restore") throw new Error(text.unknownAction);
-      const result = id === "enable" ? installStatusLine() : uninstallStatusLine();
+      const result = id === "enable" ? installStatusLine({ locale }) : uninstallStatusLine({ locale });
       if (!result.ok) throw new Error(result.error);
-      if (id === "enable") return { message: text.enabled };
-      return { message: result.restored === "untouched" ? text.kept : text.restored };
+      const key = id === "enable" ? "enabled" : result.restored === "untouched" ? "kept" : "restored";
+      return localizedText(key, "message");
     },
   },
   "provider.models": async () => ({}),

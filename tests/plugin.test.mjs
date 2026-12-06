@@ -12,6 +12,16 @@ import { APP_DIR_NAME } from "../lib/paths.mjs";
 import { extractSnapshot, saveSnapshot, formatMagpieUsage, importManualJson } from "../lib/cache.mjs";
 import { getStatusLineState, installStatusLine, uninstallStatusLine } from "../lib/statusline-setup.mjs";
 import { readCompleteJson } from "../bin/statusline-tee.mjs";
+import { getLanguage } from "../lib/i18n.mjs";
+
+test("Language tags recognize Chinese regions and scripts, and fall back to English", () => {
+  for (const tag of ["zh", "zh-SG", "zh-HK", "zh-TW", "ZH-Hant-HK", "zh_CN.UTF-8", " zh-Hans-SG "]) {
+    assert.equal(getLanguage(tag), "zh", tag);
+  }
+  for (const tag of ["en-SG", "en-HK", "en-TW", "ja-JP", "C.UTF-8", "zhx", "", null]) {
+    assert.equal(getLanguage(tag), "en", String(tag));
+  }
+});
 
 function makeTempDir(t) {
   const projectRoot = fs.realpathSync(fileURLToPath(new URL("../", import.meta.url)));
@@ -294,12 +304,16 @@ test("10. A fresh plugin installation restores settings while preserving later u
   }
   const original = { command: "existing-hud", type: "command", enabled: true, padding: 2 };
   fs.writeFileSync(settingsFile, JSON.stringify({ statusLine: original, theme: "before" }));
-  const run = (dir, scenario, locale = "zh_CN.UTF-8") => {
+  const run = (dir, scenario, chineseUsage = true) => {
     const source = `
       import assert from "node:assert/strict";
       import fs from "node:fs";
       import { MagpieAntigravityQuotaReadOnlyPlugin } from "./index.mjs";
-      const { auth } = await MagpieAntigravityQuotaReadOnlyPlugin({ magpie: { cardActions: true } });
+      let chinese = ${chineseUsage};
+      const { auth } = await MagpieAntigravityQuotaReadOnlyPlugin({ magpie: {
+        cardActions: true, option: (provider, key) =>
+          provider === "magpie-antigravity-quota-readonly" && key === "chinese-usage" && chinese,
+      } });
       const authKey = await auth.methods[0].authorize();
       const usage = () => auth.usage(async () => authKey);
       const action = (id) => auth.action(null, null, { id });
@@ -307,7 +321,7 @@ test("10. A fresh plugin installation restores settings while preserving later u
     `;
     const result = spawnSync(process.execPath, ["--input-type=module", "-"], {
       cwd: dir,
-      env: { ...process.env, LC_ALL: locale, MAGPIE_ANTIGRAVITY_QUOTA_READONLY_CACHE_DIR: cacheDir,
+      env: { ...process.env, LC_ALL: "zh_CN.UTF-8", MAGPIE_ANTIGRAVITY_QUOTA_READONLY_CACHE_DIR: cacheDir,
         MAGPIE_ANTIGRAVITY_QUOTA_READONLY_SETTINGS_PATH: settingsFile },
       input: source, encoding: "utf8", timeout: 5000, windowsHide: true,
     });
@@ -316,11 +330,11 @@ test("10. A fresh plugin installation restores settings while preserving later u
   run(first, `
     const card = await usage();
     const [button] = card.actions;
-    assert.equal(button.label, "启用本地采集");
+    assert.equal(button.labels.zh, "启用本地采集");
     assert.equal(button.confirm, undefined);
     assert.match(card.windows.at(-2).display, /settings.json.*移除.*停用并恢复agy设置/);
     assert.match(card.windows.at(-1).display, /CLI.*桌面客户端或 IDE/);
-    assert.match((await action("enable")).message, /写入 agy/);
+    assert.match((await action("enable")).messages.zh, /写入 agy/);
   `);
   const installed = JSON.parse(fs.readFileSync(settingsFile, "utf8"));
   assert.ok(!installed.statusLine.command.includes("first"));
@@ -330,17 +344,22 @@ test("10. A fresh plugin installation restores settings while preserving later u
   }));
   run(second, `
     const [button] = (await usage()).actions;
-    assert.equal(button.label, "停用并恢复agy设置");
+    assert.equal(button.labels["zh-TW"], "停用并恢复agy设置");
     await assert.rejects(() => action("restore"), /状态栏设置已被修改/);
   `);
   run(second, `
     assert.equal(auth.methods[0].label, "Activate local usage card");
     assert.equal(auth.methods[1].labels.zh, "自定义本地缓存路径");
-    const [button] = (await usage()).actions;
+    const card = await usage();
+    const [button] = card.actions;
     assert.equal(button.label, "Disable and restore agy settings");
+    assert.doesNotMatch(JSON.stringify(card.windows), /\\p{Script=Han}/u);
+    chinese = true;
+    assert.match((await usage()).windows.at(-1).display, /桌面客户端/);
+    chinese = false;
     assert.equal(button.confirm, undefined);
     await assert.rejects(() => action("restore"), /edited after setup/);
-  `, "ja_JP.UTF-8");
+  `, false);
   assert.equal(JSON.parse(fs.readFileSync(settingsFile, "utf8")).statusLine.padding, 5);
   fs.writeFileSync(settingsFile, JSON.stringify({ ...installed, theme: "after" }));
   run(second, `
@@ -349,7 +368,7 @@ test("10. A fresh plugin installation restores settings while preserving later u
     assert.equal(button.label, "Enable local collection");
     assert.equal(button.confirm, undefined);
     await action("restore");
-  `, "en_US.UTF-8");
+  `, false);
   assert.deepEqual(JSON.parse(fs.readFileSync(settingsFile, "utf8")), {
     statusLine: original, theme: "after",
   });
