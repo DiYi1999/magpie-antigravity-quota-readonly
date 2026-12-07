@@ -7,6 +7,15 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ magpie } = {}) => {
   const text = messages(locale);
   // Older Magpie renderers read only the plain label.
   const collectionAction = (id) => ({ id, ...localizedText(id, "label", locale) });
+  const activate = (credentials) => async (_inputs, { signal } = {}) => {
+    if (signal?.aborted) return { type: "failed" };
+    // Older hosts without card actions cannot restore settings from the card.
+    if (magpie?.cardActions) {
+      const result = installStatusLine({ locale });
+      if (!result.ok) return { type: "failed", error: result.error };
+    }
+    return { type: "success", ...credentials };
+  };
   return {
     config: async (cfg) => {
       cfg.provider ??= {};
@@ -26,12 +35,14 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ magpie } = {}) => {
           type: "api",
           ...localizedText("activate"),
           keyless: true,
-          authorize: async () => ({ type: "success", key: "local" }),
+          authorize: activate({ key: "local" }),
         },
         {
           type: "api",
           ...localizedText("customCache"),
           placeholder: "local",
+          // Magpie saves the path entered in its API-key field.
+          authorize: activate(),
         },
       ],
       loader: async () => ({

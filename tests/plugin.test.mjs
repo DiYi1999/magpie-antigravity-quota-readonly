@@ -313,9 +313,9 @@ test("10. A fresh plugin installation restores settings while preserving later u
         configurable: true, value: { language: ${JSON.stringify(locale)} },
       });
       const { auth } = await MagpieAntigravityQuotaReadOnlyPlugin({ magpie: { cardActions: true } });
-      const authKey = await auth.methods[0].authorize();
-      const usage = () => auth.usage(async () => authKey);
+      const usage = (key = "local") => auth.usage(async () => ({ type: "api", key }));
       const action = (id) => auth.action(null, null, { id });
+      const settingsFile = process.env.MAGPIE_ANTIGRAVITY_QUOTA_READONLY_SETTINGS_PATH;
       ${scenario}
     `;
     const result = spawnSync(process.execPath, ["--input-type=module", "-"], {
@@ -336,11 +336,15 @@ test("10. A fresh plugin installation restores settings while preserving later u
     assert.equal(button.labels.de, button.labels.en);
     assert.equal(button.labels.zh, "启用本地采集");
     assert.equal(button.confirm, undefined);
-    assert.match(card.windows.at(-2).display, /settings.json.*移除.*停用并恢复agy设置/);
+    assert.match(card.windows.at(-2).display, /statusLine.*移除.*恢复设置/);
     assert.match(card.windows.at(-1).display, /CLI.*桌面客户端或 IDE/);
-    const result = await action("enable");
-    assert.match(result.message, /写入 agy/);
-    assert.match(result.messages.en, /statusLine/);
+    const controller = new AbortController();
+    controller.abort();
+    const before = fs.readFileSync(settingsFile, "utf8");
+    assert.equal((await auth.methods[0].authorize({}, { signal: controller.signal })).type, "failed");
+    assert.equal(fs.readFileSync(settingsFile, "utf8"), before);
+    assert.deepEqual(await auth.methods[0].authorize(), { type: "success", key: "local" });
+    assert.equal((await usage()).actions[0].id, "restore");
   `);
   const installed = JSON.parse(fs.readFileSync(settingsFile, "utf8"));
   assert.ok(!installed.statusLine.command.includes("first"));
@@ -350,9 +354,10 @@ test("10. A fresh plugin installation restores settings while preserving later u
   }));
   run(second, `
     const [button] = (await usage()).actions;
-    assert.equal(button.label, "停用并恢复agy设置");
-    assert.equal(button.labels.en, "Disable and restore agy settings");
-    assert.equal(button.labels["zh-TW"], "停用并恢复agy设置");
+    assert.equal(button.label, "停用并恢复agy设置（移除此插件前点击此处）");
+    assert.equal(button.labels.en, "Disable and restore agy settings (click before removing this plugin)");
+    assert.equal(button.labels["zh-TW"], button.label);
+    assert.match((await auth.methods[1].authorize()).error, /恢复/);
     await assert.rejects(() => action("restore"), /状态栏设置已被修改/);
   `);
   run(second, `
@@ -361,7 +366,7 @@ test("10. A fresh plugin installation restores settings while preserving later u
     assert.equal(auth.options, undefined);
     const card = await usage();
     const [button] = card.actions;
-    assert.equal(button.label, "Disable and restore agy settings");
+    assert.equal(button.label, "Disable and restore agy settings (click before removing this plugin)");
     assert.doesNotMatch(JSON.stringify(card.windows), /\\p{Script=Han}/u);
     assert.equal(button.confirm, undefined);
     await assert.rejects(() => action("restore"), /edited after setup/);
@@ -373,7 +378,14 @@ test("10. A fresh plugin installation restores settings while preserving later u
     const [button] = (await usage()).actions;
     assert.equal(button.label, "Enable local collection");
     assert.equal(button.confirm, undefined);
+    const older = await MagpieAntigravityQuotaReadOnlyPlugin();
+    assert.deepEqual(await older.auth.methods[0].authorize(), { type: "success", key: "local" });
+    assert.equal((await usage()).actions[0].id, "enable");
+    // Magpie preserves the typed path when authorize returns no replacement key.
+    assert.deepEqual(await auth.methods[1].authorize(), { type: "success" });
+    assert.equal((await usage("custom.json")).actions[0].id, "restore");
     await action("restore");
+    assert.equal((await usage("custom.json")).actions[0].id, "enable");
   `, "en-US");
   assert.deepEqual(JSON.parse(fs.readFileSync(settingsFile, "utf8")), {
     statusLine: original, theme: "after",
