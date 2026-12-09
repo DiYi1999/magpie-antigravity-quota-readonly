@@ -1,6 +1,7 @@
 import { PROVIDER_ID, PROVIDER_NAME, readUsageForMagpie } from "./lib/usage.mjs";
 import { getStatusLineState, installStatusLine, uninstallStatusLine } from "./lib/statusline-setup.mjs";
 import { getSystemLocale, localizedText, messages } from "./lib/i18n.mjs";
+import { DESKTOP_KEY } from "./lib/powertools.mjs";
 
 export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ magpie } = {}) => {
   const locale = await getSystemLocale();
@@ -44,6 +45,12 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ magpie } = {}) => {
           // Magpie saves the path entered in its API-key field.
           authorize: activate(),
         },
+        {
+          type: "api",
+          ...localizedText("activateDesktop"),
+          keyless: true,
+          authorize: async () => ({ type: "success", key: DESKTOP_KEY }),
+        },
       ],
       loader: async () => ({
         fetch: async () => {
@@ -54,7 +61,7 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ magpie } = {}) => {
       }),
       usage: async (getAuth) => {
         const usage = await readUsageForMagpie(getAuth, { locale });
-        if (!magpie?.cardActions) return usage;
+        if (!magpie?.cardActions || usage.user === DESKTOP_KEY) return usage;
         const state = getStatusLineState({ locale });
         if (state.error) return { ...usage, error: state.error };
         const waiting = usage.windows.find((window) => window.display === text.waiting);

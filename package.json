@@ -1,9 +1,9 @@
 {
   "name": "magpie-antigravity-quota-readonly",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "main": "./index.mjs",
-  "description": "Read-only, zero-proxy Antigravity (agy) quota card for Magpie's native Usage page and tray. Reads only local statusLine cache with zero models, zero Google OAuth, and zero network requests.",
+  "description": "Read-only Antigravity quota card for Magpie. Displays local snapshots from the agy CLI statusLine or the optional Agy Powertools desktop integration.",
   "author": "DiYi1999",
   "license": "MIT",
   "keywords": [

@@ -5,7 +5,7 @@
 
 > **[English](README.md)** | **[简体中文](README.zh-CN.md)**
 
-Display your **Google Antigravity (`agy`)** quota natively inside **Magpie's Usage page and tray menu** — side-by-side with ChatGPT, Claude, and Command Code — with **zero model proxying, zero Google OAuth access, and zero background `agy /usage` polling**.
+View **Google Antigravity** quota in **Magpie’s Usage page and tray** from the `agy` CLI or the optional Agy Powertools desktop integration. This Magpie plugin reads local snapshots and makes zero model requests, Google OAuth calls, or background `agy /usage` queries.
 
 <!-- After capturing a screenshot of Magpie's Usage page, save it to assets/preview.png and uncomment the line below: -->
 <!-- ![Magpie Usage Page Preview](assets/preview.png) -->
@@ -21,12 +21,14 @@ Bring your Antigravity (`agy`) remaining quota (5-hour / weekly pools and reset 
 Google Gemini and Antigravity strictly prohibit reverse-proxying subscription models to third-party coding agents (such as Codex or Claude Code). Even if you only want to check remaining quota without proxying model inference, third-party tools that reuse Google OAuth tokens or repeatedly poll `agy /usage` (`agy -p /usage`) in the background can still trigger automated anti-abuse enforcement and risk false-positive account restrictions.
 
 ### 3. Key Highlights (Account Safety First)
-- **Passive quota capture** uses Antigravity's official `statusLine` input. Magpie reads the sanitized local snapshot. The plugin sends zero model requests and runs zero `agy /usage` queries.
+- **Local quota snapshots** come from the official CLI `statusLine` or, when selected, Agy Powertools on the desktop.
 - **Native Magpie Usage Integration**: Renders Antigravity quota rings directly inside Magpie's built-in **Usage** page and tray menu — no separate dashboard required.
 - **Zero Models Exposed**: Exposes `0` models to Magpie (`models: {}`) and blocks all inference `fetch` calls, so it never appears in Agent model pickers.
 - **HUD compatibility and privacy**. Setup saves the original `statusLine` value and can chain an existing enabled HUD. The cache keeps quota and selected usage metrics and omits email, conversation identifiers and titles, transcript paths, and workspace paths.
 
 ### 4. Install and enable local collection
+
+#### agy CLI
 
 1. In **Magpie → Plugins**, install `github:DiYi1999/magpie-antigravity-quota-readonly`.
 2. Close any running `agy` sessions. In **Providers**, open **antigravity-quota-readonly** and choose **Activate local usage card** or submit a path through **Custom local cache path**. Activation configures `agy`’s `statusLine` and enables collection in the same step. If setup fails, Magpie reports the reason before saving the activation.
@@ -34,15 +36,26 @@ Google Gemini and Antigravity strictly prohibit reverse-proxying subscription mo
 
 Card actions require Magpie `0.1.5169` or newer. Hosts without card actions can activate the card and configure the hook separately with `npm run setup`. The default card reads the cache written by the hook. **Custom local cache path** reads the file you enter, or the default cache if you enter `local`. The deployed hook and recovery record live independently of the plugin installation folder. If you later stop collection, you can turn it back on from the Usage card.
 
-Automatic collection requires an interactive Antigravity CLI (`agy`) session. Chats in the Antigravity desktop app do not trigger the CLI status line. Desktop-only users can view quotas under **Settings → Models**.
+CLI collection requires an interactive `agy` session.
 
 If an enabled card shows no data, open a fresh interactive `agy` session. The card can distinguish a hook that has never run from input without usable quota or a local cache write failure. `/statusline help` displays help. A bare `/statusline` toggles the status line.
 
 On Windows, agy's `cmd /c` runs a small batch launcher that starts Node.js or Bun. Setup probes that launcher before writing agy settings. Paths on local drives may contain spaces and Unicode characters. Paths containing `%` or `!` are rejected during setup. To replace a previously deployed hook, restore it from the Usage card, enable collection again, and open a new CLI session.
 
-Sign-in labels, card buttons and success messages follow Magpie’s interface language where supported. On versions that render only the default button label or success message, those controls follow the system language. Quota details and inline guidance also follow the system language because the usage hook receives no interface language. Chinese system locales use Simplified Chinese, and other locales use English. The provider name and the `local` account marker stay the same across languages.
+#### Antigravity desktop
+
+1. If you choose to use the third-party extension, install [Agy Powertools](https://github.com/WhiteBr1ck/agy-powertools) using its installation guide and restart Antigravity Desktop. The snapshot format was checked against PowerTools `v2.20.0`.
+2. Open the **Powertools** panel and check that it shows quota for your signed-in account. The integration needs a saved snapshot for a single account.
+3. Install this Magpie plugin as above. If the CLI hook is enabled and you want to stop it, restore it from the Usage card before switching. Under **Providers → antigravity-quota-readonly**, choose **Activate desktop quota (Agy Powertools)**, then open **Usage**. Desktop activation requires no CLI hook.
+
+PowerTools is a third-party extension that attaches to the desktop renderer through browser debugging. The file format is internal to PowerTools and can change. This integration covers Antigravity Desktop. The standalone Antigravity IDE has no integration here. See the [upstream risk discussion](https://github.com/WhiteBr1ck/agy-powertools/issues/379).
+
+Sign-in labels, card buttons and success messages follow Magpie’s interface language where supported. On versions that render only the default button label or success message, those controls follow the system language. Quota details and inline guidance also follow the system language because the usage hook receives no interface language. Chinese system locales use Simplified Chinese, and other locales use English.
 
 ### 5. Technical Approach
+
+#### agy CLI
+
 Instead of proxying APIs or polling `agy /usage`, this plugin separates **quota collection** from **Magpie display** using strictly local, passive mechanics:
 
 ```text
@@ -59,6 +72,10 @@ Magpie Usage Page & Tray  ◄──  Zero-model read-only provider (`antigravity
 - **Passive Official `statusLine` Hook**: Whenever you normally use the official `agy` CLI, its built-in `statusLine` hook pushes the current quota snapshot to `bin/statusline-tee.mjs`, which strips PII and atomically writes a tiny local JSON cache.
 - **Local reads in Magpie**. Card refreshes read the local snapshot and hook state. Refreshing makes zero upstream requests and starts zero `agy` subprocesses.
 - **Optional User-Initiated Import (Option C)**: If you haven't chatted in `agy` recently, you can manually run `agy usage --output-format json` in your own terminal and pipe it into the local cache.
+
+#### Antigravity desktop
+
+PowerTools maintains `~/.gemini/antigravity/plugin_data/agy-powertools/quota-snapshots.json`. In desktop mode, Magpie reads this file and displays the saved quota windows, reset times, and snapshot age. The reader does not write the file, return account email addresses, access credentials, or call desktop quota APIs. Missing or malformed data shows a waiting message. Multiple valid accounts show an ambiguity message because the snapshot file does not identify the active account. CLI and desktop caches are independent.
 
 ---
 
@@ -92,6 +109,8 @@ agy -p "/usage" --output-format json | node bin/setup.mjs import
 ```
 
 ## Restore settings and remove the plugin
+
+Desktop activation creates no CLI hook. If you also enabled the CLI hook, switch the card back to CLI mode as needed to restore it before removing the plugin. Desktop integration leaves the PowerTools installation and its files in place.
 
 Close running `agy` sessions, click **Disable and restore agy settings (click before removing this plugin)** on the Usage card, and wait for success. Then remove the plugin from Magpie. Restoration leaves other current settings and any replacement HUD in place. If the installed `statusLine` still points at the hook but its settings have changed, restoration reports the conflict and keeps the recovery record. Preserve your edits by switching to your own HUD first, or revert the conflicting `statusLine` edits and retry.
 

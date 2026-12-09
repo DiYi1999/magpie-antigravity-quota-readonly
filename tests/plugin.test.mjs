@@ -13,6 +13,7 @@ import { extractSnapshot, saveSnapshot, formatMagpieUsage, importManualJson } fr
 import { getStatusLineState, installStatusLine, uninstallStatusLine } from "../lib/statusline-setup.mjs";
 import { readCompleteJson } from "../bin/statusline-tee.mjs";
 import { getLanguage } from "../lib/i18n.mjs";
+import { DESKTOP_KEY } from "../lib/powertools.mjs";
 
 test("Language tags recognize Chinese regions and scripts, and fall back to English", () => {
   for (const tag of ["zh", "zh-SG", "zh-HK", "zh-TW", "ZH-Hant-HK", "zh_CN.UTF-8", " zh-Hans-SG "]) {
@@ -35,6 +36,43 @@ function makeTempDir(t) {
   });
   return dir;
 }
+
+test("PowerTools is opt-in, displays a single private snapshot, and never replaces the CLI cache", async (t) => {
+  const dir = makeTempDir(t);
+  const powertoolsFile = path.join(dir, "quota-snapshots.json");
+  const cliFile = path.join(dir, "quota-cache.json");
+  const reset = "2099-01-01T00:00:00.000Z";
+  const entry = {
+    email: "private@example.test",
+    observedAt: Date.now() - 60_000,
+    groups: [{ displayName: "Gemini", buckets: [
+      { bucketId: "gemini-weekly", window: "weekly", remainingFraction: 0.75, resetTimeMs: Date.parse(reset) },
+      { bucketId: "disabled", disabled: true, remainingFraction: 1 },
+      { bucketId: "bad", remainingFraction: 3 },
+    ] }],
+  };
+  const desktop = () => readUsageForMagpie(async () => ({ key: DESKTOP_KEY }), { powertoolsFile, locale: "en" });
+  const cli = () => readUsageForMagpie(async () => ({ key: cliFile }), { powertoolsFile, locale: "en" });
+  saveSnapshot(extractSnapshot({ quota: { "gemini-weekly": { remaining_fraction: 0.5, reset_time: reset } } }), { cacheFile: cliFile });
+  const original = fs.readFileSync(cliFile, "utf8");
+  assert.match((await desktop()).windows[0].display, /Waiting/);
+  fs.writeFileSync(powertoolsFile, "{");
+  assert.match((await desktop()).windows[0].display, /Waiting/);
+  assert.equal((await cli()).windows[0].used, 50);
+  const raw = JSON.stringify({ [entry.email]: entry });
+  fs.writeFileSync(powertoolsFile, raw);
+  const usage = await desktop();
+  assert.equal(usage.windows[0].used, 25);
+  assert.equal(usage.windows[0].span, 604800);
+  assert.equal(usage.windows[0].resetsAt, reset);
+  assert.match(usage.windows[1].display, /Agy Powertools/);
+  assert.doesNotMatch(JSON.stringify(usage), /private@example/);
+  assert.equal(fs.readFileSync(powertoolsFile, "utf8"), raw);
+  fs.writeFileSync(powertoolsFile, JSON.stringify({ [entry.email]: entry, other: entry }));
+  assert.match((await desktop()).windows[0].display, /multiple accounts/);
+  assert.equal((await cli()).windows[0].used, 50);
+  assert.equal(fs.readFileSync(cliFile, "utf8"), original);
+});
 
 test("01. Entrypoint exports ONLY one OpenCode v1 async plugin function & unified identifiers", async () => {
   const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
@@ -173,7 +211,7 @@ test("06. A missing custom cache never falls back to the default snapshot", asyn
   assert.equal(resolveCacheFileFromAuth({ key: cacheFile }), cacheFile);
   const usage = await readUsageForMagpie(async () => ({ type: "api", key: cacheFile }), { locale: "zh-CN" });
   assert.equal(usage.windows.length, 1);
-  assert.match(usage.windows[0].display, /等待 agy.*桌面客户端聊天不会提供快照/);
+  assert.match(usage.windows[0].display, /等待 agy.*状态栏快照/);
   if (process.platform === "win32") {
     const unc = await readUsageForMagpie(async () => ({ key: "\\\\quota-test\\share\\cache.json" }), { locale: "en-US" });
     assert.match(unc.error, /local quota cache/);
@@ -328,6 +366,9 @@ test("10. A fresh plugin installation restores settings while preserving later u
     assert.equal(result.status, 0, result.error?.message || result.stderr);
   };
   run(first, `
+    const untouched = fs.readFileSync(settingsFile, "utf8");
+    assert.deepEqual(await auth.methods[2].authorize(), { type: "success", key: "desktop-powertools" });
+    assert.equal(fs.readFileSync(settingsFile, "utf8"), untouched);
     const card = await usage();
     const [button] = card.actions;
     assert.equal(button.label, "启用本地采集");
@@ -337,7 +378,7 @@ test("10. A fresh plugin installation restores settings while preserving later u
     assert.equal(button.labels.zh, "启用本地采集");
     assert.equal(button.confirm, undefined);
     assert.match(card.windows.at(-2).display, /statusLine.*移除.*恢复设置/);
-    assert.match(card.windows.at(-1).display, /CLI.*桌面客户端或 IDE/);
+    assert.match(card.windows.at(-1).display, /CLI.*Agy Powertools/);
     const controller = new AbortController();
     controller.abort();
     const before = fs.readFileSync(settingsFile, "utf8");
