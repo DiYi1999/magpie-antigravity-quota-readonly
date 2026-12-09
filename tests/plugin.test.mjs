@@ -111,6 +111,64 @@ test("Desktop discovery reads agy-max checkpoints and Usage Monitor snapshots", 
   assert.equal(readDesktopSnapshots(options).status, "desktopAmbiguous");
 });
 
+test("Usage Monitor discovers local CLI and IDE quota files", (t) => {
+  const home = makeTempDir(t);
+  for (const host of ["antigravity-cli", "antigravity-ide"]) {
+    const gemini = path.join(home, host, ".gemini");
+    const dataDir = path.join(gemini, host, "sidecar_data", "usage-monitor", "panel", "data");
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.writeFileSync(path.join(dataDir, "account_quota_history.json"), JSON.stringify({
+      schemaVersion: 1,
+      accounts: { local: { latestSnapshot: {
+        fetchedAt: Date.now(), pools: [{ poolKey: "Gemini", remainingPct: 42 }],
+      } } },
+    }));
+    const { lastGood } = readDesktopSnapshots({ home, env: { ANTIGRAVITY_GEMINI_DIR: gemini } });
+    assert.equal(lastGood.buckets["gemini-5h"].remainingFraction, 0.42, host);
+  }
+});
+
+test("Context Viewer keeps the latest observed value per window and isolates accounts", (t) => {
+  const home = makeTempDir(t);
+  const options = { home, env: { AG_METER_STATE_DIR: home, USAGE_MONITOR_DATA_DIR: home } };
+  const history = path.join(home, "task_quota_history_v1.json");
+  const now = Date.now();
+  const sample = (age, remainingFraction) => ({
+    sampledAtMs: now - age, remainingFraction, source: "host_quota_summary",
+  });
+  const account = "acct_0123456789abcdef";
+  const entry = (windows, accountScopeKey = account) => ({
+    poolKey: "shared_gemini_main", accountScopeKey, windows,
+  });
+  const write = (...entries) => fs.writeFileSync(history, JSON.stringify({
+    schemaVersion: 1, sessions: [{ entries }],
+  }));
+  const partial = entry({ "5h": { after: sample(100, 0.76) } });
+  const older = entry({ "5h": { after: sample(200, 0.8) }, weekly: { after: sample(200, 0.91) } });
+  const synthetic = entry({ weekly: {
+    reconciledSegment: "post_reset", before: sample(50, 1),
+  } });
+  write(partial, older, synthetic);
+  const result = readDesktopSnapshots(options).lastGood;
+  assert.equal(result.desktopSource, "Antigravity Context Viewer");
+  assert.equal(result.updatedAt, new Date(now - 100).toISOString());
+  assert.equal(result.buckets["shared_gemini_main-5h"].remainingFraction, 0.76);
+  assert.equal(result.buckets["shared_gemini_main-weekly"].remainingFraction, 0.91);
+  assert.equal(result.buckets["shared_gemini_main-weekly"].capturedAt, new Date(now - 200).toISOString());
+  assert.doesNotMatch(JSON.stringify(result), /acct_/);
+
+  write(partial, entry(partial.windows, "acct_1111111111111111"));
+  assert.equal(readDesktopSnapshots(options).status, "desktopAmbiguous");
+
+  fs.writeFileSync(path.join(home, "account_quota_history.json"), JSON.stringify({
+    schemaVersion: 1,
+    accounts: { local: { latestSnapshot: {
+      fetchedAt: now - 1000, pools: [{ poolKey: "Gemini", remainingPct: 80 }],
+    } } },
+  }));
+  assert.equal(readDesktopSnapshots(options).lastGood.desktopSource, "Antigravity Usage Monitor");
+});
+
 test("01. Entrypoint exports ONLY one OpenCode v1 async plugin function & unified identifiers", async () => {
   const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   assert.equal(pkg.name, "magpie-antigravity-quota-readonly");

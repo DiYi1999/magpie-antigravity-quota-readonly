@@ -44,11 +44,11 @@ Windows 上，`agy` 通过 `cmd /c` 运行一个 `.cmd` 启动器，再启动 No
 
 #### Antigravity 桌面端
 
-1. 在 [Agy Powertools](https://github.com/WhiteBr1ck/agy-powertools)、[agy-max](https://github.com/wangbingnan136/agy-max) 或 [Antigravity Usage Monitor](https://github.com/yuhuan-dev/antigravity-usage-monitor) 中选一个，按其指南安装，然后打开扩展的额度面板，让它保存本地数据。
+1. 在 [Agy Powertools](https://github.com/WhiteBr1ck/agy-powertools)、[agy-max](https://github.com/wangbingnan136/agy-max)、[Antigravity Usage Monitor](https://github.com/yuhuan-dev/antigravity-usage-monitor) 或 [Antigravity Context Viewer](https://github.com/elviscjn-cjn/antigravity-context-viewer) 中选一个，按其指南安装，然后打开扩展的额度面板，让它保存本地数据。使用 Context Viewer 时，需要开启逐轮额度统计并完成一轮对话，让它保存实测记录。
 2. 安装或重新加载本 Magpie 插件，再打开 **用量**。启动时有可用桌面快照、该供应商尚无账号，且 Magpie 提供账户锁接口时，插件会自动创建桌面卡片所需的本地占位账号。
-3. 若卡片没有出现，到 **供应商 → antigravity-quota-readonly → 检查桌面端额度（PowerTools、agy-max、Usage Monitor）** 排查。入口会区分未发现扩展数据、快照不可用和账号歧义。如果快照可用，也能在 Magpie `0.1.5593` 等不支持自动注册的版本上手动打开桌面卡片。
+3. 若卡片没有出现，到 **供应商 → antigravity-quota-readonly → 检查桌面端额度（PowerTools、agy-max、Usage Monitor、Context Viewer）** 排查。入口会区分未发现扩展数据、快照不可用和账号歧义。如果快照可用，也能在 Magpie `0.1.5593` 等不支持自动注册的版本上手动打开桌面卡片。
 
-已有 CLI 或自定义缓存账号继续使用原来源。如果之前启用了 CLI 钩子且想停用，请在切换来源前从用量卡片恢复设置。桌面激活无需安装 CLI 钩子。这三款扩展均由第三方维护，文件格式和行为可能随版本变化。本集成只读取桌面数据，不扫描独立 IDE 配置。
+已有 CLI 或自定义缓存账号继续使用原来源。如果之前启用了 CLI 钩子且想停用，请在切换来源前从用量卡片恢复设置。桌面激活无需安装 CLI 钩子。这些扩展均由第三方维护，文件格式和行为可能随版本变化。本集成只读取已保存的额度文件。
 
 支持多语言字段的 Magpie 会按界面语言显示供应商登录选项、卡片按钮和操作成功提示。只读取默认按钮文案或成功提示的版本使用系统语言。用量钩子收不到界面语言，额度详情和卡片说明也跟随系统。中文系统使用简体中文，其余语言使用英文。
 
@@ -80,6 +80,7 @@ Magpie 原生用量页 & 托盘  ◄──  零模型只读供应商（`antigrav
 | Agy Powertools | `plugin_data/agy-powertools/quota-snapshots.json` | 已保存的额度窗口 |
 | agy-max | `plugin_data/agy-max/quota-samples.json` | 各额度窗口最近一次保存的采样。未保存采样的窗口可能缺失。 |
 | Antigravity Usage Monitor | `sidecar_data/usage-monitor/panel/data/account_quota_history.json` | 各账号最后保存的额度快照。也会检查旧版的 `sidecar_data/usage-monitor/data/` 和显式指定的 `USAGE_MONITOR_DATA_DIR`。 |
+| Antigravity Context Viewer | 状态目录中的 `task_quota_history_v1.json` | 后备来源，显示各额度窗口最近一次保存的实测值。 |
 
 卡片标注来源和采集时间。多个来源确认属于同一账号时显示最新记录，不拼接额度窗口。账号冲突或来源无法关联时会提示原因。读取器只读源文件，不将邮箱或凭据传给 Magpie。CLI 和桌面缓存各自独立。
 
@@ -116,7 +117,7 @@ agy -p "/usage" --output-format json | node bin/setup.mjs import
 
 ## 恢复设置并移除插件
 
-桌面激活不会创建 CLI 钩子。如果也曾启用 CLI 钩子，移除前按需切回 CLI 卡片并恢复设置。移除本插件不会卸载这三款桌面扩展或删除它们的数据。
+桌面激活不会创建 CLI 钩子。如果也曾启用 CLI 钩子，移除前按需切回 CLI 卡片并恢复设置。移除本插件不会卸载这些桌面扩展或删除它们的数据。
 
 关闭运行中的 `agy`，在用量卡片点击 **停用并恢复agy设置（移除此插件前点击此处）**，恢复成功后再去 Magpie 插件页移除。恢复会保留用户后来修改的其他设置和后来换用的 HUD。若 `statusLine` 仍指向采集脚本，但开关或间距等已被修改，插件会提示冲突并保留恢复记录。可先切换为自己的 HUD 来保留当前设置，或撤销与采集脚本相关的修改后重试。
 

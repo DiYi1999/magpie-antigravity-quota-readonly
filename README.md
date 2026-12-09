@@ -44,11 +44,11 @@ On Windows, agy's `cmd /c` runs a small batch launcher that starts Node.js or Bu
 
 #### Antigravity desktop
 
-1. Install one supported extension using its own guide: [Agy Powertools](https://github.com/WhiteBr1ck/agy-powertools), [agy-max](https://github.com/wangbingnan136/agy-max), or [Antigravity Usage Monitor](https://github.com/yuhuan-dev/antigravity-usage-monitor). Open its quota panel so it has a chance to save local data.
+1. Install one supported extension using its own guide: [Agy Powertools](https://github.com/WhiteBr1ck/agy-powertools), [agy-max](https://github.com/wangbingnan136/agy-max), [Antigravity Usage Monitor](https://github.com/yuhuan-dev/antigravity-usage-monitor), or [Antigravity Context Viewer](https://github.com/elviscjn-cjn/antigravity-context-viewer). Open its quota panel so it has a chance to save local data. For Context Viewer, enable per-turn quota stats and complete a turn so it can save an observation.
 2. Install or reload this Magpie plugin, then open **Usage**. When a usable desktop snapshot exists at startup, a Magpie host with the account-lock API automatically creates a local placeholder for the desktop card if the provider has no existing account.
-3. If the card does not appear, go to **Providers → antigravity-quota-readonly → Check desktop quota (PowerTools, agy-max, Usage Monitor)**. This checks for missing files, unusable snapshots and ambiguous accounts. If a snapshot is usable, it opens the desktop card manually on hosts without automatic provisioning, including Magpie `0.1.5593`.
+3. If the card does not appear, go to **Providers → antigravity-quota-readonly → Check desktop quota (PowerTools, agy-max, Usage Monitor, Context Viewer)**. This checks for missing files, unusable snapshots and ambiguous accounts. If a snapshot is usable, it opens the desktop card manually on hosts without automatic provisioning, including Magpie `0.1.5593`.
 
-Existing CLI and custom-cache accounts retain their current source. If the CLI hook is enabled and you want to stop it, restore it from the Usage card before switching sources. Desktop activation requires no CLI hook. The three extensions are third-party projects with independently changing file formats and behavior. This integration reads desktop data and does not discover standalone IDE profiles.
+Existing CLI and custom-cache accounts retain their current source. If the CLI hook is enabled and you want to stop it, restore it from the Usage card before switching sources. Desktop activation requires no CLI hook. These extensions are third-party projects with independently changing file formats and behavior. This integration reads saved quota files.
 
 Sign-in labels, card buttons and success messages follow Magpie’s interface language where supported. On versions that render only the default button label or success message, those controls follow the system language. Quota details and inline guidance also follow the system language because the usage hook receives no interface language. Chinese system locales use Simplified Chinese, and other locales use English.
 
@@ -80,6 +80,7 @@ Magpie Usage Page & Tray  ◄──  Zero-model read-only provider (`antigravity
 | Agy Powertools | `plugin_data/agy-powertools/quota-snapshots.json` | Saved quota windows |
 | agy-max | `plugin_data/agy-max/quota-samples.json` | Latest saved quota checkpoint per recorded window. Windows without a checkpoint may be absent. |
 | Antigravity Usage Monitor | `sidecar_data/usage-monitor/panel/data/account_quota_history.json` | Each account’s last saved quota snapshot. The legacy `sidecar_data/usage-monitor/data/` and an explicit `USAGE_MONITOR_DATA_DIR` are also checked. |
+| Antigravity Context Viewer | `task_quota_history_v1.json` in its state directory | Fallback. Shows the latest saved observation per quota window. |
 
 The card shows the source and snapshot age. If multiple sources agree on the account, it displays the newest saved reading without merging windows. Conflicting or unidentified account scopes show a diagnostic. The reader leaves source files intact and sends neither email addresses nor credentials to Magpie. CLI and desktop caches are independent.
 
@@ -116,7 +117,7 @@ agy -p "/usage" --output-format json | node bin/setup.mjs import
 
 ## Restore settings and remove the plugin
 
-Desktop activation creates no CLI hook. If you also enabled the CLI hook, switch the card back to CLI mode as needed to restore it before removing the plugin. Removing the Magpie plugin leaves all three desktop extensions and their files in place.
+Desktop activation creates no CLI hook. If you also enabled the CLI hook, switch the card back to CLI mode as needed to restore it before removing the plugin. Removing the Magpie plugin leaves the desktop extensions and their files in place.
 
 Close running `agy` sessions, click **Disable and restore agy settings (click before removing this plugin)** on the Usage card, and wait for success. Then remove the plugin from Magpie. Restoration leaves other current settings and any replacement HUD in place. If the installed `statusLine` still points at the hook but its settings have changed, restoration reports the conflict and keeps the recovery record. Preserve your edits by switching to your own HUD first, or revert the conflicting `statusLine` edits and retry.
 
