@@ -5,7 +5,7 @@
 
 > **[English](README.md)** | **[简体中文](README.zh-CN.md)**
 
-在 **Magpie 的「用量」总览页与系统托盘**查看 **Google Antigravity** 额度，支持 `agy` CLI，以及 Agy Powertools、agy-max 和 Antigravity Usage Monitor 保存的桌面数据。本 Magpie 插件发起的模型请求、Google OAuth 调用和后台 `agy /usage` 查询均为零。
+将 **Google Antigravity** 剩余额度原生展示在 **Magpie 的「用量」总览页与系统托盘** 中，与 ChatGPT、Claude 等并排显示。支持 CLI 和桌面端。——readonly 守护您的账号安全：**不涉及任何模型反代、不接触 Google 账号凭据、不进行任何后台 `agy /usage` 高频查询**。
 
 <!-- 截取 Magpie「用量」页效果图保存至 assets/preview.png 后，取消下面一行的注释即可在主页展示： -->
 <!-- ![Magpie 用量页效果图](assets/preview.png) -->

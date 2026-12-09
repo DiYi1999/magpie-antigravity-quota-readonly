@@ -5,7 +5,7 @@
 
 > **[English](README.md)** | **[简体中文](README.zh-CN.md)**
 
-View **Google Antigravity** quota in **Magpie’s Usage page and tray** from the `agy` CLI or local data saved by Agy Powertools, agy-max, or Antigravity Usage Monitor. This Magpie plugin makes zero model requests, Google OAuth calls, or background `agy /usage` queries.
+See your remaining **Google Antigravity** quota in **Magpie’s native Usage page and system tray**, alongside ChatGPT, Claude, and others. Supports both CLI and desktop. Read-only by design to protect your account: **no model proxying, no access to Google account credentials, and no frequent background `agy /usage` polling**.
 
 <!-- After capturing a screenshot of Magpie's Usage page, save it to assets/preview.png and uncomment the line below: -->
 <!-- ![Magpie Usage Page Preview](assets/preview.png) -->
