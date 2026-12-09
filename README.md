@@ -5,7 +5,7 @@
 
 > **[English](README.md)** | **[简体中文](README.zh-CN.md)**
 
-View **Google Antigravity** quota in **Magpie’s Usage page and tray** from the `agy` CLI or the optional Agy Powertools desktop integration. This Magpie plugin reads local snapshots and makes zero model requests, Google OAuth calls, or background `agy /usage` queries.
+View **Google Antigravity** quota in **Magpie’s Usage page and tray** from the `agy` CLI or local data saved by Agy Powertools, agy-max, or Antigravity Usage Monitor. This Magpie plugin makes zero model requests, Google OAuth calls, or background `agy /usage` queries.
 
 <!-- After capturing a screenshot of Magpie's Usage page, save it to assets/preview.png and uncomment the line below: -->
 <!-- ![Magpie Usage Page Preview](assets/preview.png) -->
@@ -21,7 +21,7 @@ Bring your Antigravity (`agy`) remaining quota (5-hour / weekly pools and reset 
 Google Gemini and Antigravity strictly prohibit reverse-proxying subscription models to third-party coding agents (such as Codex or Claude Code). Even if you only want to check remaining quota without proxying model inference, third-party tools that reuse Google OAuth tokens or repeatedly poll `agy /usage` (`agy -p /usage`) in the background can still trigger automated anti-abuse enforcement and risk false-positive account restrictions.
 
 ### 3. Key Highlights (Account Safety First)
-- **Local quota snapshots** come from the official CLI `statusLine` or, when selected, Agy Powertools on the desktop.
+- **Local quota snapshots** come from the official CLI `statusLine` or a supported desktop extension.
 - **Native Magpie Usage Integration**: Renders Antigravity quota rings directly inside Magpie's built-in **Usage** page and tray menu — no separate dashboard required.
 - **Zero Models Exposed**: Exposes `0` models to Magpie (`models: {}`) and blocks all inference `fetch` calls, so it never appears in Agent model pickers.
 - **HUD compatibility and privacy**. Setup saves the original `statusLine` value and can chain an existing enabled HUD. The cache keeps quota and selected usage metrics and omits email, conversation identifiers and titles, transcript paths, and workspace paths.
@@ -44,11 +44,11 @@ On Windows, agy's `cmd /c` runs a small batch launcher that starts Node.js or Bu
 
 #### Antigravity desktop
 
-1. If you choose to use the third-party extension, install [Agy Powertools](https://github.com/WhiteBr1ck/agy-powertools) using its installation guide and restart Antigravity Desktop. The snapshot format was checked against PowerTools `v2.20.0`.
-2. Open the **Powertools** panel and check that it shows quota for your signed-in account. The integration needs a saved snapshot for a single account.
-3. Install this Magpie plugin as above. If the CLI hook is enabled and you want to stop it, restore it from the Usage card before switching. Under **Providers → antigravity-quota-readonly**, choose **Activate desktop quota (Agy Powertools)**, then open **Usage**. Desktop activation requires no CLI hook.
+1. Install one supported extension using its own guide: [Agy Powertools](https://github.com/WhiteBr1ck/agy-powertools), [agy-max](https://github.com/wangbingnan136/agy-max), or [Antigravity Usage Monitor](https://github.com/yuhuan-dev/antigravity-usage-monitor). Open its quota panel so it has a chance to save local data.
+2. Install or reload this Magpie plugin, then open **Usage**. When a usable desktop snapshot exists at startup, a Magpie host with the account-lock API automatically creates a local placeholder for the desktop card if the provider has no existing account.
+3. If the card does not appear, go to **Providers → antigravity-quota-readonly → Check desktop quota (PowerTools, agy-max, Usage Monitor)**. This checks for missing files, unusable snapshots and ambiguous accounts. If a snapshot is usable, it opens the desktop card manually on hosts without automatic provisioning, including Magpie `0.1.5593`.
 
-PowerTools is a third-party extension that attaches to the desktop renderer through browser debugging. The file format is internal to PowerTools and can change. This integration covers Antigravity Desktop. The standalone Antigravity IDE has no integration here. See the [upstream risk discussion](https://github.com/WhiteBr1ck/agy-powertools/issues/379).
+Existing CLI and custom-cache accounts retain their current source. If the CLI hook is enabled and you want to stop it, restore it from the Usage card before switching sources. Desktop activation requires no CLI hook. The three extensions are third-party projects with independently changing file formats and behavior. This integration reads desktop data and does not discover standalone IDE profiles.
 
 Sign-in labels, card buttons and success messages follow Magpie’s interface language where supported. On versions that render only the default button label or success message, those controls follow the system language. Quota details and inline guidance also follow the system language because the usage hook receives no interface language. Chinese system locales use Simplified Chinese, and other locales use English.
 
@@ -75,7 +75,13 @@ Magpie Usage Page & Tray  ◄──  Zero-model read-only provider (`antigravity
 
 #### Antigravity desktop
 
-PowerTools maintains `~/.gemini/antigravity/plugin_data/agy-powertools/quota-snapshots.json`. In desktop mode, Magpie reads this file and displays the saved quota windows, reset times, and snapshot age. The reader does not write the file, return account email addresses, access credentials, or call desktop quota APIs. Missing or malformed data shows a waiting message. Multiple valid accounts show an ambiguity message because the snapshot file does not identify the active account. CLI and desktop caches are independent.
+| Source | Local file under `~/.gemini/antigravity/` | Data displayed |
+| --- | --- | --- |
+| Agy Powertools | `plugin_data/agy-powertools/quota-snapshots.json` | Saved quota windows |
+| agy-max | `plugin_data/agy-max/quota-samples.json` | Latest saved quota checkpoint per recorded window. Windows without a checkpoint may be absent. |
+| Antigravity Usage Monitor | `sidecar_data/usage-monitor/panel/data/account_quota_history.json` | Each account’s last saved quota snapshot. The legacy `sidecar_data/usage-monitor/data/` and an explicit `USAGE_MONITOR_DATA_DIR` are also checked. |
+
+The card shows the source and snapshot age. If multiple sources agree on the account, it displays the newest saved reading without merging windows. Conflicting or unidentified account scopes show a diagnostic. The reader leaves source files intact and sends neither email addresses nor credentials to Magpie. CLI and desktop caches are independent.
 
 ---
 
@@ -110,7 +116,7 @@ agy -p "/usage" --output-format json | node bin/setup.mjs import
 
 ## Restore settings and remove the plugin
 
-Desktop activation creates no CLI hook. If you also enabled the CLI hook, switch the card back to CLI mode as needed to restore it before removing the plugin. Desktop integration leaves the PowerTools installation and its files in place.
+Desktop activation creates no CLI hook. If you also enabled the CLI hook, switch the card back to CLI mode as needed to restore it before removing the plugin. Removing the Magpie plugin leaves all three desktop extensions and their files in place.
 
 Close running `agy` sessions, click **Disable and restore agy settings (click before removing this plugin)** on the Usage card, and wait for success. Then remove the plugin from Magpie. Restoration leaves other current settings and any replacement HUD in place. If the installed `statusLine` still points at the hook but its settings have changed, restoration reports the conflict and keeps the recovery record. Preserve your edits by switching to your own HUD first, or revert the conflicting `statusLine` edits and retry.
 

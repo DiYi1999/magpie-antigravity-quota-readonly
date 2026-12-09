@@ -1,13 +1,14 @@
 import { PROVIDER_ID, PROVIDER_NAME, readUsageForMagpie } from "./lib/usage.mjs";
 import { getStatusLineState, installStatusLine, uninstallStatusLine } from "./lib/statusline-setup.mjs";
 import { getSystemLocale, localizedText, messages } from "./lib/i18n.mjs";
-import { DESKTOP_KEY } from "./lib/powertools.mjs";
+import { DESKTOP_KEY, readDesktopSnapshots } from "./lib/desktop.mjs";
 
-export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ magpie } = {}) => {
+export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ client, magpie } = {}) => {
   const locale = await getSystemLocale();
   const text = messages(locale);
   // Older Magpie renderers read only the plain label.
   const collectionAction = (id) => ({ id, ...localizedText(id, "label", locale) });
+  let autoProvisioned = false;
   const activate = (credentials) => async (_inputs, { signal } = {}) => {
     if (signal?.aborted) return { type: "failed" };
     // Older hosts without card actions cannot restore settings from the card.
@@ -26,6 +27,19 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ magpie } = {}) => {
         api: "http://127.0.0.1:0",
         models: {},
       };
+      // Only use hosts that can inspect the existing account under their auth lock.
+      if (!autoProvisioned && magpie?.cardActions && typeof client?.auth?.lock === "function" &&
+          typeof client.auth.set === "function") {
+        try {
+          await client.auth.lock({ path: { id: PROVIDER_ID } }, async (stored) => {
+            if (stored || autoProvisioned || !readDesktopSnapshots().lastGood) return;
+            await client.auth.set({ path: { id: PROVIDER_ID }, body: { type: "api", key: DESKTOP_KEY } });
+            autoProvisioned = true;
+          });
+        } catch {
+          // A host that cannot persist the local marker still offers diagnostics.
+        }
+      }
     },
     auth: {
       provider: PROVIDER_ID,
@@ -49,7 +63,11 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ magpie } = {}) => {
           type: "api",
           ...localizedText("activateDesktop"),
           keyless: true,
-          authorize: async () => ({ type: "success", key: DESKTOP_KEY }),
+          authorize: async (_inputs, { signal } = {}) => {
+            if (signal?.aborted) return { type: "failed" };
+            const { lastGood, status } = readDesktopSnapshots();
+            return lastGood ? { type: "success", key: DESKTOP_KEY } : { type: "failed", error: text[status] };
+          },
         },
       ],
       loader: async () => ({

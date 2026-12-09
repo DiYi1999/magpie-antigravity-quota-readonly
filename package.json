@@ -3,7 +3,7 @@
   "version": "0.2.0",
   "type": "module",
   "main": "./index.mjs",
-  "description": "Read-only Antigravity quota card for Magpie. Displays local snapshots from the agy CLI statusLine or the optional Agy Powertools desktop integration.",
+  "description": "Read-only Antigravity quota card for Magpie. Displays agy CLI snapshots or desktop data from Agy Powertools, agy-max, and Usage Monitor.",
   "author": "DiYi1999",
   "license": "MIT",
   "keywords": [

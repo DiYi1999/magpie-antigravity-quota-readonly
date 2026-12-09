@@ -5,7 +5,7 @@
 
 > **[English](README.md)** | **[简体中文](README.zh-CN.md)**
 
-在 **Magpie 的「用量」总览页与系统托盘**查看 **Google Antigravity** 额度，支持 `agy` CLI 和可选的 Agy Powertools 桌面端集成。本 Magpie 插件只读取本地快照，发起的模型请求、Google OAuth 调用和后台 `agy /usage` 查询均为零。
+在 **Magpie 的「用量」总览页与系统托盘**查看 **Google Antigravity** 额度，支持 `agy` CLI，以及 Agy Powertools、agy-max 和 Antigravity Usage Monitor 保存的桌面数据。本 Magpie 插件发起的模型请求、Google OAuth 调用和后台 `agy /usage` 查询均为零。
 
 <!-- 截取 Magpie「用量」页效果图保存至 assets/preview.png 后，取消下面一行的注释即可在主页展示： -->
 <!-- ![Magpie 用量页效果图](assets/preview.png) -->
@@ -21,7 +21,7 @@
 Google Gemini 与 Antigravity 严禁通过反代等方式将订阅模型转发给 Codex、Claude Code 等第三方工具使用。即使你只打算看剩余额度、完全不反代对话，第三方插件若复用 Google OAuth 凭据或通过后台高频轮询 `agy /usage`（`agy -p /usage`），同样可能触发自动风控机制，导致账号被误伤封禁。
 
 ### 3. 核心特色（以账号安全为最高优先级）
-- **本地额度快照**来自官方 CLI `statusLine`，或在主动选用桌面模式时来自 Agy Powertools。
+- **本地额度快照**来自官方 CLI `statusLine` 或受支持的桌面扩展。
 - **原生融入 Magpie「用量」页**：直接以 Magpie 原生环形进度条呈现，与其他供应商订阅并排展示，支持托盘快捷查看。
 - **零模型暴露**：向 Magpie 声明暴露 `0` 个模型（`models: {}`）并在 `loader.fetch` 层显式拒绝一切请求，绝不混入任何 Agent 的模型选择器。
 - **兼容已有 HUD 和保护隐私**。启用前保存原有 `statusLine` 值，原本启用的 HUD 可以继续运行。快照只保存额度和选定的用量指标，省略邮箱、会话标识和标题、记录文件路径及工作区路径。
@@ -44,11 +44,11 @@ Windows 上，`agy` 通过 `cmd /c` 运行一个 `.cmd` 启动器，再启动 No
 
 #### Antigravity 桌面端
 
-1. 如选择使用这个第三方扩展，请按上游安装指南安装 [Agy Powertools](https://github.com/WhiteBr1ck/agy-powertools)，然后重启 Antigravity 桌面客户端。快照格式已对照 PowerTools `v2.20.0` 的源码核查。
-2. 打开客户端的 **Powertools** 面板，确认已看到登录账号的额度。本集成需要文件中有一份可用的单账号快照。
-3. 按上文安装本 Magpie 插件。如果之前启用了 CLI 钩子且想停用，请先在用量卡片恢复设置。然后到 **供应商 → antigravity-quota-readonly** 选择 **激活桌面端额度（Agy Powertools）**，再打开 **用量**。桌面激活无需安装 CLI 钩子。
+1. 在 [Agy Powertools](https://github.com/WhiteBr1ck/agy-powertools)、[agy-max](https://github.com/wangbingnan136/agy-max) 或 [Antigravity Usage Monitor](https://github.com/yuhuan-dev/antigravity-usage-monitor) 中选一个，按其指南安装，然后打开扩展的额度面板，让它保存本地数据。
+2. 安装或重新加载本 Magpie 插件，再打开 **用量**。启动时有可用桌面快照、该供应商尚无账号，且 Magpie 提供账户锁接口时，插件会自动创建桌面卡片所需的本地占位账号。
+3. 若卡片没有出现，到 **供应商 → antigravity-quota-readonly → 检查桌面端额度（PowerTools、agy-max、Usage Monitor）** 排查。入口会区分未发现扩展数据、快照不可用和账号歧义。如果快照可用，也能在 Magpie `0.1.5593` 等不支持自动注册的版本上手动打开桌面卡片。
 
-PowerTools 是第三方扩展，通过浏览器调试接口接入桌面渲染进程。快照是 PowerTools 的内部文件，格式可能变化。这里的桌面集成面向 Antigravity 桌面客户端，独立 Antigravity IDE 暂无接入。详情见[上游风险讨论](https://github.com/WhiteBr1ck/agy-powertools/issues/379)。
+已有 CLI 或自定义缓存账号继续使用原来源。如果之前启用了 CLI 钩子且想停用，请在切换来源前从用量卡片恢复设置。桌面激活无需安装 CLI 钩子。这三款扩展均由第三方维护，文件格式和行为可能随版本变化。本集成只读取桌面数据，不扫描独立 IDE 配置。
 
 支持多语言字段的 Magpie 会按界面语言显示供应商登录选项、卡片按钮和操作成功提示。只读取默认按钮文案或成功提示的版本使用系统语言。用量钩子收不到界面语言，额度详情和卡片说明也跟随系统。中文系统使用简体中文，其余语言使用英文。
 
@@ -75,7 +75,13 @@ Magpie 原生用量页 & 托盘  ◄──  零模型只读供应商（`antigrav
 
 #### Antigravity 桌面端
 
-PowerTools 负责维护 `~/.gemini/antigravity/plugin_data/agy-powertools/quota-snapshots.json`。桌面模式只读取这份文件，显示保存的额度窗口、重置时间和快照时间。读取器不会修改文件、向 Magpie 返回邮箱、访问凭据或调用桌面额度接口。文件缺失或格式不可读时显示等待提示。如果存在多个有效账号，由于文件没有标记当前账号，卡片会提示无法区分。CLI 和桌面缓存各自独立。
+| 来源 | `~/.gemini/antigravity/` 下的本地文件 | 显示数据 |
+| --- | --- | --- |
+| Agy Powertools | `plugin_data/agy-powertools/quota-snapshots.json` | 已保存的额度窗口 |
+| agy-max | `plugin_data/agy-max/quota-samples.json` | 各额度窗口最近一次保存的采样。未保存采样的窗口可能缺失。 |
+| Antigravity Usage Monitor | `sidecar_data/usage-monitor/panel/data/account_quota_history.json` | 各账号最后保存的额度快照。也会检查旧版的 `sidecar_data/usage-monitor/data/` 和显式指定的 `USAGE_MONITOR_DATA_DIR`。 |
+
+卡片标注来源和采集时间。多个来源确认属于同一账号时显示最新记录，不拼接额度窗口。账号冲突或来源无法关联时会提示原因。读取器只读源文件，不将邮箱或凭据传给 Magpie。CLI 和桌面缓存各自独立。
 
 ---
 
@@ -110,7 +116,7 @@ agy -p "/usage" --output-format json | node bin/setup.mjs import
 
 ## 恢复设置并移除插件
 
-桌面激活不会创建 CLI 钩子。如果也曾启用 CLI 钩子，移除前按需切回 CLI 卡片并恢复设置。移除本插件不会卸载 PowerTools 或删除它的数据。
+桌面激活不会创建 CLI 钩子。如果也曾启用 CLI 钩子，移除前按需切回 CLI 卡片并恢复设置。移除本插件不会卸载这三款桌面扩展或删除它们的数据。
 
 关闭运行中的 `agy`，在用量卡片点击 **停用并恢复agy设置（移除此插件前点击此处）**，恢复成功后再去 Magpie 插件页移除。恢复会保留用户后来修改的其他设置和后来换用的 HUD。若 `statusLine` 仍指向采集脚本，但开关或间距等已被修改，插件会提示冲突并保留恢复记录。可先切换为自己的 HUD 来保留当前设置，或撤销与采集脚本相关的修改后重试。
 

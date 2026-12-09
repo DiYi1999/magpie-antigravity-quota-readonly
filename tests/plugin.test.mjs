@@ -13,7 +13,7 @@ import { extractSnapshot, saveSnapshot, formatMagpieUsage, importManualJson } fr
 import { getStatusLineState, installStatusLine, uninstallStatusLine } from "../lib/statusline-setup.mjs";
 import { readCompleteJson } from "../bin/statusline-tee.mjs";
 import { getLanguage } from "../lib/i18n.mjs";
-import { DESKTOP_KEY } from "../lib/powertools.mjs";
+import { DESKTOP_KEY, readDesktopSnapshots } from "../lib/desktop.mjs";
 
 test("Language tags recognize Chinese regions and scripts, and fall back to English", () => {
   for (const tag of ["zh", "zh-SG", "zh-HK", "zh-TW", "ZH-Hant-HK", "zh_CN.UTF-8", " zh-Hans-SG "]) {
@@ -37,7 +37,7 @@ function makeTempDir(t) {
   return dir;
 }
 
-test("PowerTools is opt-in, displays a single private snapshot, and never replaces the CLI cache", async (t) => {
+test("PowerTools displays a single private snapshot and never replaces the CLI cache", async (t) => {
   const dir = makeTempDir(t);
   const powertoolsFile = path.join(dir, "quota-snapshots.json");
   const cliFile = path.join(dir, "quota-cache.json");
@@ -51,13 +51,14 @@ test("PowerTools is opt-in, displays a single private snapshot, and never replac
       { bucketId: "bad", remainingFraction: 3 },
     ] }],
   };
-  const desktop = () => readUsageForMagpie(async () => ({ key: DESKTOP_KEY }), { powertoolsFile, locale: "en" });
-  const cli = () => readUsageForMagpie(async () => ({ key: cliFile }), { powertoolsFile, locale: "en" });
+  const options = { desktopOptions: { powertoolsFile }, locale: "en" };
+  const desktop = () => readUsageForMagpie(async () => ({ key: DESKTOP_KEY }), options);
+  const cli = () => readUsageForMagpie(async () => ({ key: cliFile }), options);
   saveSnapshot(extractSnapshot({ quota: { "gemini-weekly": { remaining_fraction: 0.5, reset_time: reset } } }), { cacheFile: cliFile });
   const original = fs.readFileSync(cliFile, "utf8");
-  assert.match((await desktop()).windows[0].display, /Waiting/);
+  assert.match((await desktop()).windows[0].display, /no readable quota snapshot/i);
   fs.writeFileSync(powertoolsFile, "{");
-  assert.match((await desktop()).windows[0].display, /Waiting/);
+  assert.match((await desktop()).windows[0].display, /no readable quota snapshot/i);
   assert.equal((await cli()).windows[0].used, 50);
   const raw = JSON.stringify({ [entry.email]: entry });
   fs.writeFileSync(powertoolsFile, raw);
@@ -69,9 +70,45 @@ test("PowerTools is opt-in, displays a single private snapshot, and never replac
   assert.doesNotMatch(JSON.stringify(usage), /private@example/);
   assert.equal(fs.readFileSync(powertoolsFile, "utf8"), raw);
   fs.writeFileSync(powertoolsFile, JSON.stringify({ [entry.email]: entry, other: entry }));
-  assert.match((await desktop()).windows[0].display, /multiple accounts/);
+  assert.match((await desktop()).windows[0].display, /multiple or unidentified accounts/);
   assert.equal((await cli()).windows[0].used, 50);
   assert.equal(fs.readFileSync(cliFile, "utf8"), original);
+});
+
+test("Desktop discovery reads agy-max checkpoints and Usage Monitor snapshots", (t) => {
+  const home = makeTempDir(t);
+  const options = { home, env: {} };
+  const desktop = path.join(home, ".gemini", "antigravity");
+  const max = path.join(desktop, "plugin_data", "agy-max");
+  const monitor = path.join(desktop, "sidecar_data", "usage-monitor", "panel", "data");
+  const email = "private@example.test";
+  const now = Date.now();
+  const reset = new Date(now + 3600000).toISOString();
+  assert.equal(readDesktopSnapshots(options).status, "desktopMissing");
+  fs.mkdirSync(max, { recursive: true });
+  fs.writeFileSync(path.join(max, "quota-samples.json"), JSON.stringify([{
+    id: `${email}::gemini-5h`, active: true, resetTimeMs: Date.parse(reset), lastAt: now + 1000,
+    checkpoints: [{ atMs: now - 100, fraction: 0.8 }],
+  }]));
+  const first = readDesktopSnapshots(options).lastGood;
+  assert.equal(first.desktopSource, "agy-max");
+  assert.equal(first.updatedAt, new Date(now - 100).toISOString());
+  assert.equal(first.buckets["gemini-5h"].remainingFraction, 0.8);
+  fs.mkdirSync(monitor, { recursive: true });
+  const writeMonitor = account => fs.writeFileSync(path.join(monitor, "account_quota_history.json"), JSON.stringify({
+    schemaVersion: 1, accounts: { [account]: { latestSnapshot: {
+      fetchedAt: now, pools: [{ poolKey: "Gemini", remainingPct: 20, weeklyRemainingPct: 0, resetTime: reset }],
+    } } },
+  }));
+  writeMonitor(email);
+  const latest = readDesktopSnapshots(options).lastGood;
+  assert.equal(latest.desktopSource, "Antigravity Usage Monitor");
+  assert.equal(latest.buckets["gemini-5h"].remainingFraction, 0.2);
+  assert.equal(latest.buckets["gemini-5h"].resetTime, reset);
+  assert.equal(latest.buckets["gemini-weekly"].remainingFraction, 0);
+  assert.doesNotMatch(JSON.stringify(latest), /private@example/);
+  writeMonitor("another@example.test");
+  assert.equal(readDesktopSnapshots(options).status, "desktopAmbiguous");
 });
 
 test("01. Entrypoint exports ONLY one OpenCode v1 async plugin function & unified identifiers", async () => {
@@ -360,14 +397,41 @@ test("10. A fresh plugin installation restores settings while preserving later u
       cwd: dir,
       env: { ...process.env, LC_ALL: process.platform === "win32" ? "zh_CN.UTF-8" : locale,
         MAGPIE_ANTIGRAVITY_QUOTA_READONLY_CACHE_DIR: cacheDir,
-        MAGPIE_ANTIGRAVITY_QUOTA_READONLY_SETTINGS_PATH: settingsFile },
+        MAGPIE_ANTIGRAVITY_QUOTA_READONLY_SETTINGS_PATH: settingsFile,
+        USERPROFILE: dir, HOME: dir, USAGE_MONITOR_DATA_DIR: "", ANTIGRAVITY_GEMINI_DIR: "" },
       input: source, encoding: "utf8", timeout: 5000, windowsHide: true,
     });
     assert.equal(result.status, 0, result.error?.message || result.stderr);
   };
   run(first, `
     const untouched = fs.readFileSync(settingsFile, "utf8");
-    assert.deepEqual(await auth.methods[2].authorize(), { type: "success", key: "desktop-powertools" });
+    assert.match((await auth.methods[2].authorize()).error, /未检测到/);
+    const { join } = await import("node:path");
+    const { homedir } = await import("node:os");
+    assert.equal(homedir(), process.cwd());
+    const desktop = join(homedir(), ".gemini", "antigravity", "plugin_data", "agy-powertools");
+    fs.mkdirSync(desktop, { recursive: true });
+    const desktopFile = join(desktop, "quota-snapshots.json");
+    const reading = { observedAt: Date.now(), groups: [{ buckets: [{ bucketId: "gemini-5h", remainingFraction: 0.5 }] }] };
+    fs.writeFileSync(desktopFile, JSON.stringify({ first: reading, second: reading }));
+    assert.match((await auth.methods[2].authorize()).error, /多个账号/);
+    fs.writeFileSync(desktopFile, JSON.stringify({ account: reading }));
+    let stored = { type: "api", key: "custom.json" };
+    let saves = 0;
+    const client = { auth: {
+      lock: async (_, fn) => fn(stored),
+      set: async ({ body }) => { stored = body; saves++; },
+    } };
+    const auto = await MagpieAntigravityQuotaReadOnlyPlugin({ client, magpie: { cardActions: true } });
+    await auto.config({});
+    assert.equal(saves, 0);
+    stored = undefined;
+    await auto.config({});
+    await auto.config({});
+    assert.equal(saves, 1);
+    assert.equal(stored.key, "desktop-powertools");
+    assert.equal((await auto.auth.usage(async () => stored)).windows[0].used, 50);
+    assert.deepEqual(await auth.methods[2].authorize(), { type: "success", key: stored.key });
     assert.equal(fs.readFileSync(settingsFile, "utf8"), untouched);
     const card = await usage();
     const [button] = card.actions;
@@ -378,7 +442,7 @@ test("10. A fresh plugin installation restores settings while preserving later u
     assert.equal(button.labels.zh, "启用本地采集");
     assert.equal(button.confirm, undefined);
     assert.match(card.windows.at(-2).display, /statusLine.*移除.*恢复设置/);
-    assert.match(card.windows.at(-1).display, /CLI.*Agy Powertools/);
+    assert.match(card.windows.at(-1).display, /CLI.*检查桌面端额度/);
     const controller = new AbortController();
     controller.abort();
     const before = fs.readFileSync(settingsFile, "utf8");
