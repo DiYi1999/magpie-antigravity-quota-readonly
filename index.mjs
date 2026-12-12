@@ -5,7 +5,7 @@ import { createQuotaSources } from "./lib/sources.mjs";
 import { prepareCacheLocation, savedCacheLocation } from "./lib/cache-location.mjs";
 import { watchQuotaSync } from "./lib/quota-sync.mjs";
 import {
-  parseCheckSeconds, parseWebDavConfig, readHookWebDav, sameWebDavConfig, syncWebDav,
+  DEFAULT_CHECK_MINUTES, parseCheckMinutes, parseWebDavConfig, readHookWebDav, sameWebDavConfig, syncWebDav,
   webDavConfigFromAuth, webDavCredentials, writeHookWebDav,
 } from "./lib/webdav.mjs";
 
@@ -48,7 +48,7 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ client, magpie } = 
   };
   const selectSync = (config, readCurrent, cacheFile = activeCacheFile) => {
     if (sameWebDavConfig(activeSync, config) && activeCacheFile === cacheFile &&
-        activeSync?.checkSeconds === config?.checkSeconds) {
+        activeSync?.checkMinutes === config?.checkMinutes) {
       if (readCurrent) verifyAuth = readCurrent;
       return;
     }
@@ -77,7 +77,7 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ client, magpie } = 
         const stored = webDavConfigFromAuth(current);
         if (sameWebDavConfig(config, stored)) {
           const currentCache = savedCacheLocation(current);
-          if (stored.checkSeconds === config.checkSeconds && currentCache === cacheFile) return true;
+          if (stored.checkMinutes === config.checkMinutes && currentCache === cacheFile) return true;
           selectSync(stored, verifyAuth, currentCache);
           return false;
         }
@@ -173,11 +173,12 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ client, magpie } = 
             { type: "text", key: "folder", ...localizedText("webDavFolder", "message", locale), placeholder: "https://dav.example.com/antigravity/" },
             { type: "text", key: "username", ...localizedText("webDavUsername", "message", locale) },
             { type: "password", key: "password", ...localizedText("webDavPassword", "message", locale) },
-            { type: "text", key: "checkSeconds", ...localizedText("webDavCheckSeconds", "message", locale), placeholder: "90",
-              validate: value => parseCheckSeconds(value) === null ? text.webDavCheckInvalid : undefined },
+            { type: "text", key: "checkMinutes", ...localizedText("webDavCheckMinutes", "message", locale),
+              placeholder: String(DEFAULT_CHECK_MINUTES),
+              validate: value => parseCheckMinutes(value) === null ? text.webDavCheckInvalid : undefined },
           ],
           authorize: async (inputs, { signal } = {}) => {
-            if (parseCheckSeconds(inputs?.checkSeconds) === null) return { type: "failed", error: text.webDavCheckInvalid };
+            if (parseCheckMinutes(inputs?.checkMinutes) === null) return { type: "failed", error: text.webDavCheckInvalid };
             const config = parseWebDavConfig(inputs);
             if (!config) return { type: "failed", error: text.webDavInvalid };
             try {

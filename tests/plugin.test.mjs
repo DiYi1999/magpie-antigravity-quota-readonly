@@ -17,7 +17,7 @@ import { getStatusLineState, installStatusLine, uninstallStatusLine } from "../l
 import { readCompleteJson } from "../bin/statusline-tee.mjs";
 import { getLanguage } from "../lib/i18n.mjs";
 import { DESKTOP_KEY, readDesktopSnapshots } from "../lib/desktop.mjs";
-import { parseCheckSeconds, readHookWebDav, webDavConfigFromAuth, webDavCredentials, writeHookWebDav } from "../lib/webdav.mjs";
+import { parseCheckMinutes, readHookWebDav, webDavConfigFromAuth, webDavCredentials, writeHookWebDav } from "../lib/webdav.mjs";
 import { watchQuotaSync } from "../lib/quota-sync.mjs";
 import { prepareCacheLocation, resolveCacheLocation } from "../lib/cache-location.mjs";
 import { createQuotaSources } from "../lib/sources.mjs";
@@ -273,14 +273,14 @@ test("WebDAV sync publishes CLI and desktop quota, preserves newer data and fall
     import path from "node:path";
     const { auth } = await plugin({ magpie: { cardActions: true } });
     const method = auth.methods.find(method => method.prompts?.some(prompt => prompt.key === "folder"));
-    assert.deepEqual(method.prompts.map(prompt => prompt.key), ["folder", "username", "password", "checkSeconds"]);
+    assert.deepEqual(method.prompts.map(prompt => prompt.key), ["folder", "username", "password", "checkMinutes"]);
     assert.equal(method.prompts.find(prompt => prompt.key === "password").type, "password");
     const inputs = { folder: process.env.DAV_TEST_FOLDER, username: "dav", password: "fake-pass" };
-    assert.match((await method.authorize({ ...inputs, checkSeconds: "0" })).error, /2147483/);
-    const saved = await method.authorize({ ...inputs, checkSeconds: "45" });
+    assert.match((await method.authorize({ ...inputs, checkMinutes: "0" })).error, /minutes|分钟/);
+    const saved = await method.authorize({ ...inputs, checkMinutes: "3" });
     assert.equal(saved.type, "success", saved.error);
     assert.equal(Object.hasOwn(saved.metadata, "webDavMode"), false);
-    assert.equal(saved.metadata.webDavCheckSeconds, "45");
+    assert.equal(saved.metadata.webDavCheckMinutes, "3");
     assert.equal((await import("node:fs")).readFileSync(process.env.MAGPIE_ANTIGRAVITY_QUOTA_READONLY_SETTINGS_PATH, "utf8").includes("statusLine"), false);
     await auth.action(() => saved, null, { id: "enable" });
     const tee = spawnSync(process.execPath, [path.join(getHookDir(), "bin", "statusline-tee.mjs"), "--managed"], {
@@ -364,7 +364,7 @@ test("WebDAV sync publishes CLI and desktop quota, preserves newer data and fall
     const config = { folder: process.env.DAV_TEST_FOLDER, username: "dav", password: "fake-pass" };
     const stored = webDavCredentials(config);
     stored.metadata.webDavMode = "viewer"; // A v0.2.1 sign-in also becomes bidirectional.
-    delete stored.metadata.webDavCheckSeconds;
+    delete stored.metadata.webDavCheckMinutes;
     const hooks = await plugin({ client: { auth: { lock: async (_, fn) => fn(stored) } } });
     await hooks.config({});
     const file = path.join(process.env.USAGE_MONITOR_DATA_DIR, "account_quota_history.json");
@@ -382,7 +382,7 @@ test("WebDAV sync publishes CLI and desktop quota, preserves newer data and fall
   assert.equal(version, 4);
   assert.equal((await receive()).windows[0].used, 85);
   const lateFile = path.join(dir, "late-directory", "quota-snapshots.json");
-  const stopLate = watchQuotaSync({ ...config, checkSeconds: 1 }, {
+  const stopLate = watchQuotaSync({ ...config, checkMinutes: 1 / 60 }, {
     desktopOptions: { powertoolsFile: lateFile }, cacheDir: path.join(dir, "late-state"),
   });
   t.after(stopLate);
@@ -410,14 +410,20 @@ test("WebDAV sync publishes CLI and desktop quota, preserves newer data and fall
   assert.equal(fs.existsSync(path.join(senderState, "hook", "webdav-upload.json")), false);
 });
 
-test("WebDAV check interval defaults for older credentials and validates timer bounds", () => {
-  for (const invalid of ["0", "-2", "1.5", "abc", "2147484"]) assert.equal(parseCheckSeconds(invalid), null);
+test("WebDAV check interval uses minutes and migrates older credentials", () => {
+  for (const invalid of ["0", "-2", "0.001", "abc", "35792"]) assert.equal(parseCheckMinutes(invalid), null);
+  assert.equal(parseCheckMinutes(""), 2);
+  assert.equal(parseCheckMinutes("1.5"), 1.5);
   const credentials = webDavCredentials({
-    folder: "https://example.test/dav/", username: "fixture", password: "fixture", checkSeconds: 30,
+    folder: "https://example.test/dav/", username: "fixture", password: "fixture", checkMinutes: 3,
   });
-  assert.equal(webDavConfigFromAuth(credentials).checkSeconds, 30);
-  delete credentials.metadata.webDavCheckSeconds;
-  assert.equal(webDavConfigFromAuth(credentials).checkSeconds, 90);
+  assert.equal(webDavConfigFromAuth(credentials).checkMinutes, 3);
+  delete credentials.metadata.webDavCheckMinutes;
+  assert.equal(webDavConfigFromAuth(credentials).checkMinutes, 2);
+  credentials.metadata.webDavCheckSeconds = "90";
+  assert.equal(webDavConfigFromAuth(credentials).checkMinutes, 2);
+  credentials.metadata.webDavCheckSeconds = "45";
+  assert.equal(webDavConfigFromAuth(credentials).checkMinutes, 0.75);
 });
 
 test("Linking a WebDAV folder only makes subsequent CLI snapshots eligible for upload", (t) => {
