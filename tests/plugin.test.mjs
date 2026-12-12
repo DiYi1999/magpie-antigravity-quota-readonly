@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { PassThrough } from "node:stream";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { createServer } from "node:http";
+import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 
 import * as entry from "../index.mjs";
@@ -14,6 +16,7 @@ import { getStatusLineState, installStatusLine, uninstallStatusLine } from "../l
 import { readCompleteJson } from "../bin/statusline-tee.mjs";
 import { getLanguage } from "../lib/i18n.mjs";
 import { DESKTOP_KEY, readDesktopSnapshots } from "../lib/desktop.mjs";
+import { webDavCredentials } from "../lib/webdav.mjs";
 
 test("Language tags recognize Chinese regions and scripts, and fall back to English", () => {
   for (const tag of ["zh", "zh-SG", "zh-HK", "zh-TW", "ZH-Hant-HK", "zh_CN.UTF-8", " zh-Hans-SG "]) {
@@ -167,6 +170,135 @@ test("Context Viewer keeps the latest observed value per window and isolates acc
     } } },
   }));
   assert.equal(readDesktopSnapshots(options).lastGood.desktopSource, "Antigravity Usage Monitor");
+});
+
+test("WebDAV sync publishes CLI and desktop quota, preserves newer data and falls back offline", async (t) => {
+  const dir = makeTempDir(t);
+  const settings = path.join(dir, "settings.json");
+  fs.writeFileSync(settings, JSON.stringify({ custom: "keep" }));
+  const senderState = path.join(dir, "sender");
+  const receiverState = path.join(dir, "receiver");
+  const desktopState = path.join(dir, "desktop");
+  const reset = "2099-01-01T00:00:00.000Z";
+  let body = null;
+  let version = 0;
+  let offline = false;
+  let conflict = false;
+  const server = createServer(async (req, res) => {
+    if (offline || req.headers.authorization !== "Basic ZGF2OmZha2UtcGFzcw==") {
+      res.writeHead(offline ? 503 : 401).end();
+    } else if (req.method === "PROPFIND" && req.url === "/usage/" && req.headers.depth === "0") {
+      res.writeHead(207).end();
+    } else if (req.url !== "/usage/magpie-antigravity-quota.json") {
+      res.writeHead(404).end();
+    } else if (req.method === "GET") {
+      res.writeHead(body ? 200 : 404, { etag: `"${version}"` }).end(body);
+    } else if (req.method === "PUT") {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      if (conflict) {
+        conflict = false;
+        const winner = JSON.parse(Buffer.concat(chunks).toString());
+        winner.lastGood.updatedAt = new Date(Date.parse(winner.lastGood.updatedAt) + 1000).toISOString();
+        winner.lastGood.buckets["gemini-5h"].remainingFraction = 0.25;
+        body = JSON.stringify(winner);
+        version++;
+      }
+      const expected = body ? req.headers["if-match"] === `"${version}"` : req.headers["if-none-match"] === "*";
+      if (!expected) {
+        res.writeHead(412).end();
+      } else {
+        body = Buffer.concat(chunks).toString();
+        version++;
+        res.writeHead(204).end();
+      }
+    } else {
+      res.writeHead(405).end();
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise((resolve) => {
+    server.close(resolve);
+    server.closeAllConnections();
+  }));
+  const config = { folder: `http://127.0.0.1:${server.address().port}/usage/`, username: "dav", password: "fake-pass" };
+  const receive = () => readUsageForMagpie(() => webDavCredentials({ ...config, mode: "viewer" }), { locale: "en", cacheDir: receiverState });
+  assert.match((await receive()).windows.at(-1).display, /Waiting for the first/);
+
+  const runSender = async (script) => {
+    const child = spawn(process.execPath, ["--input-type=module", "-"], {
+      cwd: fileURLToPath(new URL("../", import.meta.url)),
+      env: {
+        ...process.env, DAV_TEST_FOLDER: config.folder,
+        MAGPIE_ANTIGRAVITY_QUOTA_READONLY_SETTINGS_PATH: settings,
+        MAGPIE_ANTIGRAVITY_QUOTA_READONLY_CACHE_DIR: senderState,
+      },
+      stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
+    });
+    let error = "";
+    child.stderr.on("data", (chunk) => { error += chunk; });
+    child.stdout.resume();
+    child.stdin.end(script);
+    const [code] = await once(child, "close");
+    assert.equal(code, 0, error);
+  };
+  await runSender(`
+    import assert from "node:assert/strict";
+    import { spawnSync } from "node:child_process";
+    import { MagpieAntigravityQuotaReadOnlyPlugin as plugin } from "./index.mjs";
+    import { getHookDir } from "./lib/paths.mjs";
+    import path from "node:path";
+    const { auth } = await plugin({ magpie: { cardActions: true } });
+    const method = auth.methods.find(method => method.prompts?.some(prompt => prompt.key === "folder"));
+    assert.equal(method.prompts.find(prompt => prompt.key === "password").type, "password");
+    const saved = await method.authorize({ folder: process.env.DAV_TEST_FOLDER, username: "dav", password: "fake-pass", mode: "cli" });
+    assert.equal(saved.type, "success", saved.error);
+    const tee = spawnSync(process.execPath, [path.join(getHookDir(), "bin", "statusline-tee.mjs"), "--managed"], {
+      input: JSON.stringify({ email: "private@example.test", quota: {
+        "gemini-5h": { remaining_fraction: 0.6, reset_time: "${reset}", label: "private@example.test" },
+      } }), encoding: "utf8", timeout: 5000,
+    });
+    assert.equal(tee.status, 0, tee.stderr);
+    assert.match(tee.stdout, /60%/);
+  `);
+  assert.ok(fs.existsSync(path.join(senderState, "quota-cache.json")));
+  assert.equal((await receive()).windows[0].used, 40);
+  assert.doesNotMatch(body, /private@example|fake-pass/);
+
+  const sourceFile = path.join(dir, "quota-snapshots.json");
+  const desktop = () => readUsageForMagpie(() => webDavCredentials({ ...config, mode: "desktop" }), {
+    locale: "en", cacheDir: desktopState, desktopOptions: { powertoolsFile: sourceFile },
+  });
+  const observedAt = Date.parse(JSON.parse(body).lastGood.updatedAt);
+  const writeDesktop = (timestamp) => fs.writeFileSync(sourceFile, JSON.stringify({
+    account: { observedAt: timestamp, groups: [{ buckets: [
+      { bucketId: "gemini-5h", window: "5h", remainingFraction: 0.4, resetAt: reset },
+    ] }] },
+  }));
+  writeDesktop(observedAt - 1000);
+  assert.equal((await desktop()).windows[0].used, 40);
+  assert.equal(version, 1);
+  writeDesktop(observedAt + 1000);
+  assert.equal((await desktop()).windows[0].used, 60);
+  assert.ok(fs.readdirSync(desktopState).some(file => file.endsWith("-desktop.json")));
+  writeDesktop(observedAt + 2000);
+  conflict = true;
+  assert.equal((await desktop()).windows[0].used, 75);
+  assert.equal(version, 3);
+  assert.equal((await receive()).windows[0].used, 75);
+  offline = true;
+  const fallback = await receive();
+  assert.equal(fallback.windows[0].used, 75);
+  assert.match(fallback.windows.at(-1).display, /Showing a local snapshot/);
+  await runSender(`
+    import assert from "node:assert/strict";
+    import { uninstallStatusLine } from "./lib/statusline-setup.mjs";
+    const result = uninstallStatusLine();
+    assert.equal(result.ok, true, result.error);
+  `);
+  assert.deepEqual(JSON.parse(fs.readFileSync(settings, "utf8")), { custom: "keep" });
+  assert.equal(fs.existsSync(path.join(senderState, "hook", "webdav-upload.json")), false);
 });
 
 test("01. Entrypoint exports ONLY one OpenCode v1 async plugin function & unified identifiers", async () => {
@@ -463,7 +595,7 @@ test("10. A fresh plugin installation restores settings while preserving later u
   };
   run(first, `
     const untouched = fs.readFileSync(settingsFile, "utf8");
-    assert.match((await auth.methods[2].authorize()).error, /未检测到/);
+    assert.match((await auth.methods.find(method => method.labels?.en?.startsWith("Check desktop quota")).authorize()).error, /未检测到/);
     const { join } = await import("node:path");
     const { homedir } = await import("node:os");
     assert.equal(homedir(), process.cwd());
@@ -472,7 +604,7 @@ test("10. A fresh plugin installation restores settings while preserving later u
     const desktopFile = join(desktop, "quota-snapshots.json");
     const reading = { observedAt: Date.now(), groups: [{ buckets: [{ bucketId: "gemini-5h", remainingFraction: 0.5 }] }] };
     fs.writeFileSync(desktopFile, JSON.stringify({ first: reading, second: reading }));
-    assert.match((await auth.methods[2].authorize()).error, /多个账号/);
+    assert.match((await auth.methods.find(method => method.labels?.en?.startsWith("Check desktop quota")).authorize()).error, /多个账号/);
     fs.writeFileSync(desktopFile, JSON.stringify({ account: reading }));
     let stored = { type: "api", key: "custom.json" };
     let saves = 0;
@@ -489,7 +621,7 @@ test("10. A fresh plugin installation restores settings while preserving later u
     assert.equal(saves, 1);
     assert.equal(stored.key, "desktop-powertools");
     assert.equal((await auto.auth.usage(async () => stored)).windows[0].used, 50);
-    assert.deepEqual(await auth.methods[2].authorize(), { type: "success", key: stored.key });
+    assert.deepEqual(await auth.methods.find(method => method.labels?.en?.startsWith("Check desktop quota")).authorize(), { type: "success", key: stored.key });
     assert.equal(fs.readFileSync(settingsFile, "utf8"), untouched);
     const card = await usage();
     const [button] = card.actions;

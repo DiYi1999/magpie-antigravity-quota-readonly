@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { getCacheFile, getWrapperStateFile } from "../lib/paths.mjs";
 import { atomicWriteJson, extractSnapshot, saveSnapshot, stripBom } from "../lib/cache.mjs";
+import { readHookWebDav, syncWebDav, WEBDAV_HOOK_FILE } from "../lib/webdav.mjs";
 
 function isNestedCall() {
   return process.env.MAGPIE_ANTIGRAVITY_QUOTA_READONLY_NESTED === "1";
@@ -162,6 +163,7 @@ async function main() {
       return;
     }
     let snapshot = null;
+    let savedSnapshot = null;
     let status = "invalidInput";
     try {
       const parsed = JSON.parse(cleaned);
@@ -169,7 +171,10 @@ async function main() {
       status = snapshot ? "writeFailed" : "noQuota";
       if (snapshot) {
         const saved = saveSnapshot(snapshot, { cacheFile: managed?.cacheFile ?? getCacheFile(), silentOnBusy: true });
-        if (saved.lastGood?.updatedAt === snapshot.updatedAt) status = "saved";
+        if (saved.lastGood?.updatedAt === snapshot.updatedAt) {
+          status = "saved";
+          savedSnapshot = saved.lastGood;
+        }
       }
     } catch {
       // Keep forwarding the input to the user's original HUD.
@@ -177,16 +182,15 @@ async function main() {
     if (managed) recordCapture(status);
 
     const chained = managed ? managed.chainedCommand : readChainedCommand();
-    if (chained) {
-      const forwarded = forwardToChained(chained, raw);
-      if (forwarded !== null) {
-        process.stdout.write(forwarded);
-        return;
-      }
-    }
-
+    const forwarded = forwardToChained(chained, raw);
     const line = formatCompactLine(snapshot);
-    if (line) process.stdout.write(line + "\n");
+    if (forwarded !== null) process.stdout.write(forwarded);
+    else if (line) process.stdout.write(line + "\n");
+    if (managed && savedSnapshot) {
+      const file = fileURLToPath(new URL(`../${WEBDAV_HOOK_FILE}`, import.meta.url));
+      const config = readHookWebDav(file);
+      if (config) await syncWebDav(config, savedSnapshot, { timeoutMs: 1500 });
+    }
   } catch {
     // Always exit 0 so agy never disables statusLine
   }

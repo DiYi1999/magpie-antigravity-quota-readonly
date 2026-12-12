@@ -2,6 +2,15 @@ import { PROVIDER_ID, PROVIDER_NAME, readUsageForMagpie } from "./lib/usage.mjs"
 import { getStatusLineState, installStatusLine, uninstallStatusLine } from "./lib/statusline-setup.mjs";
 import { getSystemLocale, localizedText, messages } from "./lib/i18n.mjs";
 import { DESKTOP_KEY, readDesktopSnapshots } from "./lib/desktop.mjs";
+import { isWebDavAuth, parseWebDavConfig, syncWebDav, webDavConfigFromAuth, webDavCredentials, writeHookWebDav } from "./lib/webdav.mjs";
+
+async function readAuth(getAuth) {
+  try {
+    return await getAuth?.();
+  } catch {
+    return null;
+  }
+}
 
 export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ client, magpie } = {}) => {
   const locale = await getSystemLocale();
@@ -9,6 +18,14 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ client, magpie } = 
   // Older Magpie renderers read only the plain label.
   const collectionAction = (id) => ({ id, ...localizedText(id, "label", locale) });
   let autoProvisioned = false;
+  const changeWebDavUpload = (config) => {
+    try {
+      writeHookWebDav(config);
+      return null;
+    } catch {
+      return text.webDavSetupFailed;
+    }
+  };
   const activate = (credentials) => async (_inputs, { signal } = {}) => {
     if (signal?.aborted) return { type: "failed" };
     // Older hosts without card actions cannot restore settings from the card.
@@ -16,6 +33,8 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ client, magpie } = 
       const result = installStatusLine({ locale });
       if (!result.ok) return { type: "failed", error: result.error };
     }
+    const error = changeWebDavUpload(null);
+    if (error) return { type: "failed", error };
     return { type: "success", ...credentials };
   };
   return {
@@ -61,12 +80,49 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ client, magpie } = 
         },
         {
           type: "api",
+          ...localizedText("enableWebDav", "label", locale),
+          keyless: true,
+          prompts: [
+            { type: "text", key: "folder", ...localizedText("webDavFolder", "message", locale), placeholder: "https://dav.example.com/antigravity/" },
+            { type: "text", key: "username", ...localizedText("webDavUsername", "message", locale) },
+            { type: "password", key: "password", ...localizedText("webDavPassword", "message", locale) },
+            {
+              type: "select", key: "mode", ...localizedText("webDavMode", "message", locale),
+              options: [
+                { value: "cli", ...localizedText("webDavCli", "label", locale) },
+                { value: "desktop", ...localizedText("webDavDesktop", "label", locale) },
+                { value: "viewer", ...localizedText("webDavViewer", "label", locale) },
+              ],
+            },
+          ],
+          authorize: async (inputs, { signal } = {}) => {
+            const config = parseWebDavConfig(inputs);
+            if (!config) return { type: "failed", error: text.webDavInvalid };
+            try {
+              await syncWebDav(config, null, { signal, verifyFolder: true });
+            } catch {
+              return { type: "failed", error: text.webDavConnectFailed };
+            }
+            if (signal?.aborted) return { type: "failed" };
+            if (config.mode === "cli") {
+              const result = installStatusLine({ locale, webDav: true });
+              if (!result.ok) return { type: "failed", error: result.error };
+            }
+            const error = changeWebDavUpload(config.mode === "cli" ? config : null);
+            if (error) return { type: "failed", error };
+            return { type: "success", ...webDavCredentials(config) };
+          },
+        },
+        {
+          type: "api",
           ...localizedText("activateDesktop"),
           keyless: true,
           authorize: async (_inputs, { signal } = {}) => {
             if (signal?.aborted) return { type: "failed" };
             const { lastGood, status } = readDesktopSnapshots();
-            return lastGood ? { type: "success", key: DESKTOP_KEY } : { type: "failed", error: text[status] };
+            if (!lastGood) return { type: "failed", error: text[status] };
+            const error = changeWebDavUpload(null);
+            return error ? { type: "failed", error } : { type: "success", key: DESKTOP_KEY };
           },
         },
       ],
@@ -78,8 +134,10 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ client, magpie } = 
         },
       }),
       usage: async (getAuth) => {
-        const usage = await readUsageForMagpie(getAuth, { locale });
+        const auth = await readAuth(getAuth);
+        const usage = await readUsageForMagpie(() => auth, { locale });
         if (!magpie?.cardActions || usage.user === DESKTOP_KEY) return usage;
+        if (isWebDavAuth(auth) && auth.metadata?.webDavMode !== "cli") return usage;
         const state = getStatusLineState({ locale });
         if (state.error) return { ...usage, error: state.error };
         const waiting = usage.windows.find((window) => window.display === text.waiting);
@@ -95,10 +153,17 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ client, magpie } = 
           actions: [collectionAction(state.canRestore ? "restore" : "enable")],
         };
       },
-      action: async (_getAuth, _provider, { id }) => {
+      action: async (getAuth, _provider, { id }) => {
         if (id !== "enable" && id !== "restore") throw new Error(text.unknownAction);
-        const result = id === "enable" ? installStatusLine({ locale }) : uninstallStatusLine({ locale });
+        const auth = id === "enable" ? await readAuth(getAuth) : null;
+        const config = webDavConfigFromAuth(auth);
+        const upload = config?.mode === "cli" ? config : null;
+        const result = id === "enable" ? installStatusLine({ locale, webDav: Boolean(upload) }) : uninstallStatusLine({ locale });
         if (!result.ok) throw new Error(result.error);
+        if (upload) {
+          const error = changeWebDavUpload(upload);
+          if (error) throw new Error(error);
+        }
         const key = id === "enable" ? "enabled" : result.restored === "untouched" ? "kept" : "restored";
         return localizedText(key, "message", locale);
       },
