@@ -6,6 +6,7 @@ import { PassThrough } from "node:stream";
 import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import * as entry from "../index.mjs";
@@ -17,6 +18,7 @@ import { readCompleteJson } from "../bin/statusline-tee.mjs";
 import { getLanguage } from "../lib/i18n.mjs";
 import { DESKTOP_KEY, readDesktopSnapshots } from "../lib/desktop.mjs";
 import { webDavCredentials } from "../lib/webdav.mjs";
+import { watchDesktopQuota } from "../lib/desktop-sync.mjs";
 
 test("Language tags recognize Chinese regions and scripts, and fall back to English", () => {
   for (const tag of ["zh", "zh-SG", "zh-HK", "zh-TW", "ZH-Hant-HK", "zh_CN.UTF-8", " zh-Hans-SG "]) {
@@ -179,13 +181,18 @@ test("WebDAV sync publishes CLI and desktop quota, preserves newer data and fall
   const senderState = path.join(dir, "sender");
   const receiverState = path.join(dir, "receiver");
   const desktopState = path.join(dir, "desktop");
+  const monitorData = path.join(dir, "monitor");
+  fs.mkdirSync(monitorData);
   const reset = "2099-01-01T00:00:00.000Z";
+  const mockUser = "dav";
+  const mockPassword = "fake-pass";
+  const expectedAuth = `Basic ${Buffer.from(`${mockUser}:${mockPassword}`).toString("base64")}`;
   let body = null;
   let version = 0;
   let offline = false;
   let conflict = false;
   const server = createServer(async (req, res) => {
-    if (offline || req.headers.authorization !== "Basic ZGF2OmZha2UtcGFzcw==") {
+    if (offline || req.headers.authorization !== expectedAuth) {
       res.writeHead(offline ? 503 : 401).end();
     } else if (req.method === "PROPFIND" && req.url === "/usage/" && req.headers.depth === "0") {
       res.writeHead(207).end();
@@ -222,15 +229,17 @@ test("WebDAV sync publishes CLI and desktop quota, preserves newer data and fall
     server.close(resolve);
     server.closeAllConnections();
   }));
-  const config = { folder: `http://127.0.0.1:${server.address().port}/usage/`, username: "dav", password: "fake-pass" };
-  const receive = () => readUsageForMagpie(() => webDavCredentials({ ...config, mode: "viewer" }), { locale: "en", cacheDir: receiverState });
+  const config = { folder: `http://127.0.0.1:${server.address().port}/usage/`, username: mockUser, password: mockPassword };
+  const receive = () => readUsageForMagpie(() => webDavCredentials(config), { locale: "en", cacheDir: receiverState });
   assert.match((await receive()).windows.at(-1).display, /Waiting for the first/);
 
   const runSender = async (script) => {
     const child = spawn(process.execPath, ["--input-type=module", "-"], {
       cwd: fileURLToPath(new URL("../", import.meta.url)),
       env: {
-        ...process.env, DAV_TEST_FOLDER: config.folder,
+        ...process.env, DAV_TEST_FOLDER: config.folder, USAGE_MONITOR_DATA_DIR: monitorData,
+        USERPROFILE: dir, AG_METER_STATE_DIR: path.join(dir, "context"),
+        ANTIGRAVITY_GEMINI_DIR: path.join(dir, ".gemini"),
         MAGPIE_ANTIGRAVITY_QUOTA_READONLY_SETTINGS_PATH: settings,
         MAGPIE_ANTIGRAVITY_QUOTA_READONLY_CACHE_DIR: senderState,
       },
@@ -251,9 +260,13 @@ test("WebDAV sync publishes CLI and desktop quota, preserves newer data and fall
     import path from "node:path";
     const { auth } = await plugin({ magpie: { cardActions: true } });
     const method = auth.methods.find(method => method.prompts?.some(prompt => prompt.key === "folder"));
+    assert.deepEqual(method.prompts.map(prompt => prompt.key), ["folder", "username", "password"]);
     assert.equal(method.prompts.find(prompt => prompt.key === "password").type, "password");
-    const saved = await method.authorize({ folder: process.env.DAV_TEST_FOLDER, username: "dav", password: "fake-pass", mode: "cli" });
+    const saved = await method.authorize({ folder: process.env.DAV_TEST_FOLDER, username: "dav", password: "fake-pass" });
     assert.equal(saved.type, "success", saved.error);
+    assert.equal(Object.hasOwn(saved.metadata, "webDavMode"), false);
+    assert.equal((await import("node:fs")).readFileSync(process.env.MAGPIE_ANTIGRAVITY_QUOTA_READONLY_SETTINGS_PATH, "utf8").includes("statusLine"), false);
+    await auth.action(() => saved, null, { id: "enable" });
     const tee = spawnSync(process.execPath, [path.join(getHookDir(), "bin", "statusline-tee.mjs"), "--managed"], {
       input: JSON.stringify({ email: "private@example.test", quota: {
         "gemini-5h": { remaining_fraction: 0.6, reset_time: "${reset}", label: "private@example.test" },
@@ -267,29 +280,72 @@ test("WebDAV sync publishes CLI and desktop quota, preserves newer data and fall
   assert.doesNotMatch(body, /private@example|fake-pass/);
 
   const sourceFile = path.join(dir, "quota-snapshots.json");
-  const desktop = () => readUsageForMagpie(() => webDavCredentials({ ...config, mode: "desktop" }), {
-    locale: "en", cacheDir: desktopState, desktopOptions: { powertoolsFile: sourceFile },
-  });
+  const desktopOptions = { powertoolsFile: sourceFile };
+  const desktop = () => readUsageForMagpie(() => webDavCredentials(config), { locale: "en", cacheDir: desktopState });
+  const waitFor = async (predicate) => {
+    for (let i = 0; i < 100; i++) {
+      if (predicate()) return;
+      await delay(50);
+    }
+    assert.fail("Timed out waiting for background sync");
+  };
   const observedAt = Date.parse(JSON.parse(body).lastGood.updatedAt);
-  const writeDesktop = (timestamp) => fs.writeFileSync(sourceFile, JSON.stringify({
-    account: { observedAt: timestamp, groups: [{ buckets: [
-      { bucketId: "gemini-5h", window: "5h", remainingFraction: 0.4, resetAt: reset },
-    ] }] },
-  }));
+  const writeDesktop = (timestamp) => {
+    const temp = sourceFile + ".tmp";
+    fs.writeFileSync(temp, JSON.stringify({
+      account: { observedAt: timestamp, groups: [{ buckets: [
+        { bucketId: "gemini-5h", window: "5h", remainingFraction: 0.4, resetAt: reset },
+      ] }] },
+    }));
+    fs.renameSync(temp, sourceFile);
+  };
+  const stopDesktop = watchDesktopQuota(config, { desktopOptions, cacheDir: desktopState });
+  t.after(stopDesktop);
   writeDesktop(observedAt - 1000);
+  await waitFor(() => fs.existsSync(desktopState) && fs.readdirSync(desktopState).some(file => file.endsWith("-desktop.json")));
   assert.equal((await desktop()).windows[0].used, 40);
   assert.equal(version, 1);
   writeDesktop(observedAt + 1000);
-  assert.equal((await desktop()).windows[0].used, 60);
-  assert.ok(fs.readdirSync(desktopState).some(file => file.endsWith("-desktop.json")));
-  writeDesktop(observedAt + 2000);
+  await waitFor(() => version === 2);
+  assert.equal((await receive()).windows[0].used, 60);
   conflict = true;
+  writeDesktop(observedAt + 2000);
+  await waitFor(() => version === 3);
   assert.equal((await desktop()).windows[0].used, 75);
-  assert.equal(version, 3);
-  assert.equal((await receive()).windows[0].used, 75);
+  stopDesktop();
+
+  // Existing sign-ins start a publisher from the host's config hook without opening Usage.
+  fs.writeFileSync(path.join(monitorData, "account_quota_history.json"), JSON.stringify({
+    schemaVersion: 1,
+    accounts: { local: { latestSnapshot: {
+      fetchedAt: observedAt + 4000, pools: [{ poolKey: "Gemini", remainingPct: 15, resetTime: reset }],
+    } } },
+  }));
+  await runSender(`
+    import { setTimeout as delay } from "node:timers/promises";
+    import fs from "node:fs";
+    import path from "node:path";
+    import assert from "node:assert/strict";
+    import { MagpieAntigravityQuotaReadOnlyPlugin as plugin } from "./index.mjs";
+    import { webDavCredentials } from "./lib/webdav.mjs";
+    const stored = webDavCredentials({ folder: process.env.DAV_TEST_FOLDER, username: "dav", password: "fake-pass" });
+    stored.metadata.webDavMode = "viewer"; // A v0.2.1 sign-in also becomes bidirectional.
+    const hooks = await plugin({ client: { auth: { lock: async (_, fn) => fn(stored) } } });
+    await hooks.config({});
+    await delay(1300);
+    assert.equal((await hooks.auth.methods[0].authorize()).type, "success");
+    const file = path.join(process.env.USAGE_MONITOR_DATA_DIR, "account_quota_history.json");
+    const data = JSON.parse(fs.readFileSync(file, "utf8"));
+    data.accounts.local.latestSnapshot.fetchedAt += 1000;
+    data.accounts.local.latestSnapshot.pools[0].remainingPct = 10;
+    fs.writeFileSync(file, JSON.stringify(data));
+    await delay(650);
+  `);
+  assert.equal(version, 4);
+  assert.equal((await receive()).windows[0].used, 85);
   offline = true;
   const fallback = await receive();
-  assert.equal(fallback.windows[0].used, 75);
+  assert.equal(fallback.windows[0].used, 85);
   assert.match(fallback.windows.at(-1).display, /Showing a local snapshot/);
   await runSender(`
     import assert from "node:assert/strict";

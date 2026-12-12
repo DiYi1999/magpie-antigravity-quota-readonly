@@ -2,7 +2,11 @@ import { PROVIDER_ID, PROVIDER_NAME, readUsageForMagpie } from "./lib/usage.mjs"
 import { getStatusLineState, installStatusLine, uninstallStatusLine } from "./lib/statusline-setup.mjs";
 import { getSystemLocale, localizedText, messages } from "./lib/i18n.mjs";
 import { DESKTOP_KEY, readDesktopSnapshots } from "./lib/desktop.mjs";
-import { isWebDavAuth, parseWebDavConfig, syncWebDav, webDavConfigFromAuth, webDavCredentials, writeHookWebDav } from "./lib/webdav.mjs";
+import { watchDesktopQuota } from "./lib/desktop-sync.mjs";
+import {
+  parseWebDavConfig, readHookWebDav, sameWebDavConfig, syncWebDav,
+  webDavConfigFromAuth, webDavCredentials, writeHookWebDav,
+} from "./lib/webdav.mjs";
 
 async function readAuth(getAuth) {
   try {
@@ -18,6 +22,11 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ client, magpie } = 
   // Older Magpie renderers read only the plain label.
   const collectionAction = (id) => ({ id, ...localizedText(id, "label", locale) });
   let autoProvisioned = false;
+  let activeSync = null;
+  let stopSync;
+  let verifyAuth;
+  let canReadStored = typeof client?.auth?.lock === "function";
+  const authPath = { path: { id: PROVIDER_ID } };
   const changeWebDavUpload = (config) => {
     try {
       writeHookWebDav(config);
@@ -25,6 +34,43 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ client, magpie } = 
     } catch {
       return text.webDavSetupFailed;
     }
+  };
+  const connectExistingCli = (config) => {
+    if (sameWebDavConfig(config, readHookWebDav())) return null;
+    const result = installStatusLine({ locale, webDav: true, existingOnly: true });
+    if (!result.ok) return result.error;
+    return result.skipped ? changeWebDavUpload(null) : changeWebDavUpload(config);
+  };
+  const selectSync = (config, readCurrent) => {
+    if (sameWebDavConfig(activeSync, config)) {
+      if (readCurrent) verifyAuth = readCurrent;
+      return;
+    }
+    stopSync?.();
+    activeSync = config;
+    verifyAuth = readCurrent;
+    stopSync = config ? watchDesktopQuota(config, {
+      verify: async () => {
+        let checked = false;
+        let current;
+        if (canReadStored) {
+          await client.auth.lock(authPath, (stored) => {
+            checked = true;
+            current = stored;
+          });
+          canReadStored = checked;
+        }
+        if (!checked && verifyAuth) {
+          current = await verifyAuth();
+          checked = true;
+        }
+        if (!sameWebDavConfig(activeSync, config)) return false;
+        if (!checked || sameWebDavConfig(config, webDavConfigFromAuth(current))) return true;
+        selectSync(null);
+        if (sameWebDavConfig(config, readHookWebDav())) changeWebDavUpload(null);
+        return false;
+      },
+    }) : undefined;
   };
   const activate = (credentials) => async (_inputs, { signal } = {}) => {
     if (signal?.aborted) return { type: "failed" };
@@ -35,6 +81,7 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ client, magpie } = 
     }
     const error = changeWebDavUpload(null);
     if (error) return { type: "failed", error };
+    selectSync(null);
     return { type: "success", ...credentials };
   };
   return {
@@ -47,14 +94,24 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ client, magpie } = 
         models: {},
       };
       // Only use hosts that can inspect the existing account under their auth lock.
-      if (!autoProvisioned && magpie?.cardActions && typeof client?.auth?.lock === "function" &&
-          typeof client.auth.set === "function") {
+      if (canReadStored) {
         try {
-          await client.auth.lock({ path: { id: PROVIDER_ID } }, async (stored) => {
-            if (stored || autoProvisioned || !readDesktopSnapshots().lastGood) return;
-            await client.auth.set({ path: { id: PROVIDER_ID }, body: { type: "api", key: DESKTOP_KEY } });
+          let checked = false;
+          let config;
+          await client.auth.lock(authPath, async (stored) => {
+            checked = true;
+            config = webDavConfigFromAuth(stored);
+            if (stored || autoProvisioned || !magpie?.cardActions || typeof client.auth.set !== "function" ||
+                !readDesktopSnapshots().lastGood) return;
+            await client.auth.set({ ...authPath, body: { type: "api", key: DESKTOP_KEY } });
             autoProvisioned = true;
           });
+          canReadStored = checked;
+          if (checked) {
+            if (config) connectExistingCli(config);
+            else if (readHookWebDav()) changeWebDavUpload(null);
+            selectSync(config);
+          }
         } catch {
           // A host that cannot persist the local marker still offers diagnostics.
         }
@@ -86,14 +143,6 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ client, magpie } = 
             { type: "text", key: "folder", ...localizedText("webDavFolder", "message", locale), placeholder: "https://dav.example.com/antigravity/" },
             { type: "text", key: "username", ...localizedText("webDavUsername", "message", locale) },
             { type: "password", key: "password", ...localizedText("webDavPassword", "message", locale) },
-            {
-              type: "select", key: "mode", ...localizedText("webDavMode", "message", locale),
-              options: [
-                { value: "cli", ...localizedText("webDavCli", "label", locale) },
-                { value: "desktop", ...localizedText("webDavDesktop", "label", locale) },
-                { value: "viewer", ...localizedText("webDavViewer", "label", locale) },
-              ],
-            },
           ],
           authorize: async (inputs, { signal } = {}) => {
             const config = parseWebDavConfig(inputs);
@@ -104,12 +153,9 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ client, magpie } = 
               return { type: "failed", error: text.webDavConnectFailed };
             }
             if (signal?.aborted) return { type: "failed" };
-            if (config.mode === "cli") {
-              const result = installStatusLine({ locale, webDav: true });
-              if (!result.ok) return { type: "failed", error: result.error };
-            }
-            const error = changeWebDavUpload(config.mode === "cli" ? config : null);
+            const error = connectExistingCli(config);
             if (error) return { type: "failed", error };
+            selectSync(config);
             return { type: "success", ...webDavCredentials(config) };
           },
         },
@@ -122,24 +168,33 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ client, magpie } = 
             const { lastGood, status } = readDesktopSnapshots();
             if (!lastGood) return { type: "failed", error: text[status] };
             const error = changeWebDavUpload(null);
+            if (!error) selectSync(null);
             return error ? { type: "failed", error } : { type: "success", key: DESKTOP_KEY };
           },
         },
       ],
-      loader: async () => ({
-        fetch: async () => {
-          throw new Error(
-            "magpie-antigravity-quota-readonly is strictly read-only and does not proxy model requests."
-          );
-        },
-      }),
+      loader: async (getAuth) => {
+        selectSync(webDavConfigFromAuth(await readAuth(getAuth)), getAuth);
+        return {
+          fetch: async () => {
+            throw new Error(
+              "magpie-antigravity-quota-readonly is strictly read-only and does not proxy model requests."
+            );
+          },
+        };
+      },
       usage: async (getAuth) => {
         const auth = await readAuth(getAuth);
+        const config = webDavConfigFromAuth(auth);
+        selectSync(config, getAuth);
         const usage = await readUsageForMagpie(() => auth, { locale });
         if (!magpie?.cardActions || usage.user === DESKTOP_KEY) return usage;
-        if (isWebDavAuth(auth) && auth.metadata?.webDavMode !== "cli") return usage;
         const state = getStatusLineState({ locale });
-        if (state.error) return { ...usage, error: state.error };
+        if (state.error) {
+          if (!config) return { ...usage, error: state.error };
+          usage.windows.push({ name: text.settingsNote, display: state.error, aside: true });
+          return usage;
+        }
         const waiting = usage.windows.find((window) => window.display === text.waiting);
         if (waiting && state.capture) waiting.display = text.capture[state.capture];
         return {
@@ -148,7 +203,7 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ client, magpie } = 
             ...(state.canRestore ? [] : [{ name: text.collection, display: text.inactive, aside: true }]),
             ...usage.windows,
             { name: text.settingsNote, display: text.settingsHelp, aside: true },
-            { name: text.scopeNote, display: text.scopeHelp, aside: true },
+            { name: text.scopeNote, display: config ? text.webDavScopeHelp : text.scopeHelp, aside: true },
           ],
           actions: [collectionAction(state.canRestore ? "restore" : "enable")],
         };
@@ -157,15 +212,21 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ client, magpie } = 
         if (id !== "enable" && id !== "restore") throw new Error(text.unknownAction);
         const auth = id === "enable" ? await readAuth(getAuth) : null;
         const config = webDavConfigFromAuth(auth);
-        const upload = config?.mode === "cli" ? config : null;
-        const result = id === "enable" ? installStatusLine({ locale, webDav: Boolean(upload) }) : uninstallStatusLine({ locale });
+        const result = id === "enable" ? installStatusLine({ locale, webDav: Boolean(config) }) : uninstallStatusLine({ locale });
         if (!result.ok) throw new Error(result.error);
-        if (upload) {
-          const error = changeWebDavUpload(upload);
+        if (config) {
+          const error = changeWebDavUpload(config);
           if (error) throw new Error(error);
         }
         const key = id === "enable" ? "enabled" : result.restored === "untouched" ? "kept" : "restored";
         return localizedText(key, "message", locale);
+      },
+    },
+    provider: {
+      id: PROVIDER_ID,
+      models: async (_provider, { auth } = {}) => {
+        if (auth) selectSync(webDavConfigFromAuth(auth));
+        return {};
       },
     },
     "provider.models": async () => ({}),

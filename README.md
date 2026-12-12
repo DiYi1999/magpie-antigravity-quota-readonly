@@ -22,7 +22,7 @@ Google Gemini and Antigravity strictly prohibit reverse-proxying subscription mo
 
 ### 3. Key Highlights (Account Safety First)
 - **Local quota snapshots** come from the official CLI `statusLine` or a supported desktop extension. **The plugin helps protect your Antigravity account by avoiding model proxying, Google credentials, and background `agy /usage` polling.**
-- **Optional WebDAV sync** shares quota snapshots between devices. In Providers, choose **Enable WebDAV sync** and enter the same existing WebDAV folder on each device. Choose an upload mode on the source device and view-only mode on the other. Desktop uploads run when Magpie refreshes usage.
+- **Optional WebDAV sync** shares quota snapshots between devices. In Providers, choose **Enable WebDAV sync** and enter the same existing WebDAV folder on each device. Each device can upload new snapshots and reads WebDAV when its card refreshes. Desktop uploads run while the Magpie plugin host is active.
 - **Native Magpie Usage Integration**: Renders Antigravity quota rings directly inside Magpie's built-in **Usage** page and tray menu — no separate dashboard required.
 - **Zero Models Exposed**: Exposes `0` models to Magpie (`models: {}`) and blocks all inference `fetch` calls, so it never appears in Agent model pickers.
 - **HUD compatibility and privacy**. Setup saves the original `statusLine` value and can chain an existing enabled HUD. The cache keeps quota and selected usage metrics and omits email, conversation identifiers and titles, transcript paths, and workspace paths.
