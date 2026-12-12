@@ -17,7 +17,7 @@ import { getStatusLineState, installStatusLine, uninstallStatusLine } from "../l
 import { readCompleteJson } from "../bin/statusline-tee.mjs";
 import { getLanguage } from "../lib/i18n.mjs";
 import { DESKTOP_KEY, readDesktopSnapshots } from "../lib/desktop.mjs";
-import { parseCheckMinutes, readHookWebDav, webDavConfigFromAuth, webDavCredentials, writeHookWebDav } from "../lib/webdav.mjs";
+import { parseCheckMinutes, parseWebDavConfig, prepareWebDavFolder, readHookWebDav, webDavAddressError, webDavConfigFromAuth, webDavCredentials, webDavSetupError, writeHookWebDav } from "../lib/webdav.mjs";
 import { watchQuotaSync } from "../lib/quota-sync.mjs";
 import { prepareCacheLocation, resolveCacheLocation } from "../lib/cache-location.mjs";
 import { createQuotaSources } from "../lib/sources.mjs";
@@ -202,15 +202,22 @@ test("WebDAV sync publishes CLI and desktop quota, preserves newer data and fall
   let version = 0;
   let offline = false;
   let conflict = false;
+  let folderExists = false;
+  let denyWrite = false;
   const server = createServer(async (req, res) => {
     if (offline || req.headers.authorization !== expectedAuth) {
       res.writeHead(offline ? 503 : 401).end();
-    } else if (req.method === "PROPFIND" && req.url === "/usage/" && req.headers.depth === "0") {
-      res.writeHead(207).end();
-    } else if (req.url !== "/usage/magpie-antigravity-quota.json") {
+    } else if (req.method === "PROPFIND" && req.url === "/usage/antigravity-quota/" && req.headers.depth === "0") {
+      res.writeHead(folderExists ? 207 : 404).end();
+    } else if (req.method === "MKCOL" && req.url === "/usage/antigravity-quota/") {
+      folderExists = true;
+      res.writeHead(201).end();
+    } else if (req.url !== "/usage/antigravity-quota/magpie-antigravity-quota.json") {
       res.writeHead(404).end();
     } else if (req.method === "GET") {
       res.writeHead(body ? 200 : 404, { etag: `"${version}"` }).end(body);
+    } else if (req.method === "PUT" && denyWrite) {
+      res.writeHead(403).end();
     } else if (req.method === "PUT") {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
@@ -240,7 +247,7 @@ test("WebDAV sync publishes CLI and desktop quota, preserves newer data and fall
     server.close(resolve);
     server.closeAllConnections();
   }));
-  const config = { folder: `http://127.0.0.1:${server.address().port}/usage/`, username: mockUser, password: mockPassword };
+  const config = { folder: `http://127.0.0.1:${server.address().port}/usage/antigravity-quota/`, username: mockUser, password: mockPassword };
   const receive = () => readUsageForMagpie(() => webDavCredentials(config), {
     locale: "en", cacheDir: receiverState, desktopOptions: remoteOnly,
   });
@@ -273,14 +280,15 @@ test("WebDAV sync publishes CLI and desktop quota, preserves newer data and fall
     import path from "node:path";
     const { auth } = await plugin({ magpie: { cardActions: true } });
     const method = auth.methods.find(method => method.prompts?.some(prompt => prompt.key === "folder"));
-    assert.deepEqual(method.prompts.map(prompt => prompt.key), ["folder", "username", "password", "checkMinutes"]);
+    assert.deepEqual(method.prompts.map(prompt => prompt.key), ["folder", "transport", "username", "password", "checkMinutes"]);
     assert.equal(method.prompts.find(prompt => prompt.key === "password").type, "password");
-    const inputs = { folder: process.env.DAV_TEST_FOLDER, username: "dav", password: "fake-pass" };
+    const inputs = { folder: new URL("../", process.env.DAV_TEST_FOLDER).href, username: "dav", password: "fake-pass" };
     assert.match((await method.authorize({ ...inputs, checkMinutes: "0" })).error, /minutes|分钟/);
     const saved = await method.authorize({ ...inputs, checkMinutes: "3" });
     assert.equal(saved.type, "success", saved.error);
     assert.equal(Object.hasOwn(saved.metadata, "webDavMode"), false);
     assert.equal(saved.metadata.webDavCheckMinutes, "3");
+    assert.equal(saved.metadata.webDavFolder, process.env.DAV_TEST_FOLDER);
     assert.equal((await import("node:fs")).readFileSync(process.env.MAGPIE_ANTIGRAVITY_QUOTA_READONLY_SETTINGS_PATH, "utf8").includes("statusLine"), true);
     assert.equal(saved.metadata.quotaSourceMode, "cli");
     const tee = spawnSync(process.execPath, [path.join(getHookDir(), "bin", "statusline-tee.mjs"), "--managed"], {
@@ -291,6 +299,7 @@ test("WebDAV sync publishes CLI and desktop quota, preserves newer data and fall
     assert.equal(tee.status, 0, tee.stderr);
     assert.match(tee.stdout, /60%/);
   `);
+  assert.equal(folderExists, true);
   assert.ok(fs.existsSync(path.join(senderState, "quota-cache.json")));
   assert.equal((await receive()).windows[0].used, 40);
   assert.doesNotMatch(body, /private@example|fake-pass/);
@@ -345,6 +354,18 @@ test("WebDAV sync publishes CLI and desktop quota, preserves newer data and fall
   await waitFor(() => version === 3);
   assert.equal((await desktop()).windows[0].used, 75);
   stopDesktop();
+
+  denyWrite = true;
+  writeDesktop(observedAt + 3500);
+  const explicit = webDavCredentials(config);
+  explicit.metadata.quotaSourceMode = "desktop";
+  const unwritable = await readUsageForMagpie(() => explicit, {
+    locale: "en", cacheDir: desktopState, desktopOptions,
+  });
+  assert.equal(unwritable.windows[0].used, 60);
+  assert.match(unwritable.windows.at(-1).display, /readable.*could not be uploaded/);
+  assert.equal(version, 3);
+  denyWrite = false;
 
   // Existing sign-ins start a publisher from the host's config hook without opening Usage.
   fs.writeFileSync(path.join(monitorData, "account_quota_history.json"), JSON.stringify({
@@ -496,6 +517,65 @@ test("WebDAV sync publishes CLI and desktop quota, preserves newer data and fall
     await select(7);
     assert.deepEqual(readSettings(), localSettings);
   `);
+});
+
+
+test("WebDAV private HTTP requires explicit approval and remembers it for CLI and Magpie", (t) => {
+  const folder = "http://10.126.126.1:5244/dav/";
+  const input = { folder, username: "fixture", password: "fixture" };
+  assert.equal(webDavAddressError(folder, false), "webDavHttpApprovalRequired");
+  assert.equal(parseWebDavConfig(input), null);
+  const config = parseWebDavConfig({ ...input, allowPrivateHttp: true });
+  assert.deepEqual(webDavConfigFromAuth(webDavCredentials(config)), config);
+  const hookDir = makeTempDir(t);
+  writeHookWebDav(config, hookDir);
+  assert.equal(readHookWebDav(path.join(hookDir, "webdav-upload.json")).allowPrivateHttp, true);
+  for (const outside of ["http://example.test/dav/", "http://172.32.0.1/dav/", "http://192.169.0.1/dav/"]) {
+    assert.equal(webDavAddressError(outside, true), "webDavHttpPrivateOnly");
+  }
+  for (const local of ["http://172.16.0.1/dav/", "http://172.31.0.1/dav/", "http://192.168.0.1/dav/"]) {
+    assert.equal(webDavAddressError(local, true), null);
+  }
+});
+
+test("WebDAV setup reuses old folders and reports HTTP errors by cause", async (t) => {
+  const requests = [];
+  let probeStatus = 207;
+  let createStatus = 201;
+  let race = false;
+  const server = createServer((req, res) => {
+    requests.push([req.method, req.url]);
+    if (req.method === "PROPFIND") res.writeHead(probeStatus).end();
+    else if (req.method === "MKCOL") {
+      if (race) probeStatus = 207;
+      res.writeHead(createStatus).end();
+    } else res.writeHead(404).end();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const folder = `http://127.0.0.1:${server.address().port}/dav/`;
+  const config = parseWebDavConfig({ folder, username: "fixture", password: "fixture" });
+  const explicit = { ...config, folder: folder + "antigravity-quota/" };
+  assert.deepEqual(await prepareWebDavFolder(explicit), explicit);
+  assert.deepEqual(await prepareWebDavFolder(config, { previous: config }), config);
+  assert.deepEqual(requests.splice(0), [
+    ["PROPFIND", "/dav/antigravity-quota/"], ["GET", "/dav/antigravity-quota/magpie-antigravity-quota.json"],
+    ["PROPFIND", "/dav/"], ["GET", "/dav/magpie-antigravity-quota.json"],
+  ]);
+  for (const [status, key] of [[401, "webDavUnauthorized"], [403, "webDavForbidden"], [500, "webDavFolderFailed"]]) {
+    probeStatus = status;
+    await assert.rejects(prepareWebDavFolder(config), error => webDavSetupError(error) === key);
+  }
+  probeStatus = 404;
+  createStatus = 409;
+  await assert.rejects(prepareWebDavFolder(config), error => webDavSetupError(error) === "webDavParentMissing");
+  createStatus = 507;
+  await assert.rejects(prepareWebDavFolder(config), error => webDavSetupError(error) === "webDavCreateFailed");
+  createStatus = 405;
+  race = true;
+  assert.deepEqual(await prepareWebDavFolder(config), explicit);
+  assert.equal(webDavSetupError({ cause: { code: "ERR_SSL_WRONG_VERSION_NUMBER" } }), "webDavTlsFailed");
 });
 
 test("WebDAV check interval uses minutes and migrates older credentials", () => {

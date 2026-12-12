@@ -39,7 +39,7 @@ Google Gemini 与 Antigravity 严禁通过反代等方式将订阅模型转发�
 
 - **CLI。** 选择含 CLI 的模式前，请关闭正在运行的 `agy` 会话。激活时会配置 `statusLine`，并保留原有状态栏。打开新的 `agy` 交互会话并正常使用，即可生成快照。若一直没有数据，卡片会区分钩子尚未运行、没有可用额度和本地写入失败。`/statusline help` 可查看帮助，直接输入 `/statusline` 会切换状态栏开关。
 - **桌面端。** 按指南安装任意一个受支持的扩展，并打开其额度面板，让它保存首份快照。[Agy Powertools](https://github.com/WhiteBr1ck/agy-powertools)、[agy-max](https://github.com/wangbingnan136/agy-max)、[Antigravity Usage Monitor](https://github.com/yuhuan-dev/antigravity-usage-monitor)、[Antigravity Context Viewer](https://github.com/elviscjn-cjn/antigravity-context-viewer)。使用 Context Viewer 时，请开启逐轮额度统计并完成一轮对话。点击继续时 Magpie 会检查扩展。插件宿主运行期间会监听扩展文件。尚无快照或账号存在歧义时，卡片会显示提示。
-- **WebDAV。** 填写已存在的 HTTPS WebDAV 文件夹、用户名、密码及补查间隔（分钟，默认 2）。同一 Antigravity 账号在各设备使用同一个文件夹。每台设备均可上传其所选来源的新快照，也可读取同步结果。卡片显示最新读数，WebDAV 读取失败时会标明是否回退到本地快照。
+- **WebDAV。** 填写已存在的 WebDAV 入口（例如 `https://dav.example.com/dav/`）、用户名、密码及补查间隔（分钟，默认 2）。插件会创建或复用入口下的 `antigravity-quota/` 子目录，也可直接填该子目录。已有配置沿用原保存位置。同一 Antigravity 账号的各设备应使用同一保存位置。私有 IPv4 的 HTTP 地址需要选择 **允许内网 IPv4 使用 HTTP**，用户名和密码会以未加密的方式传输。每台设备均可上传其所选来源的新快照，也可读取同步结果。卡片显示最新读数，WebDAV 读取失败时会标明是否回退到本地快照。
 
 要更换来源或关闭 WebDAV，回到供应商页面重新选择模式，设置成功后生效。旧账号在主动切换模式前沿用原有行为。切换到仅桌面端时会停用本插件的 CLI 钩子，选择左列的本机模式会关闭 WebDAV。
 

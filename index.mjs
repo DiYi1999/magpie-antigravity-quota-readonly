@@ -7,8 +7,8 @@ import { collectionMode } from "./lib/collection-mode.mjs";
 import { prepareCacheLocation, savedCacheLocation } from "./lib/cache-location.mjs";
 import { watchQuotaSync } from "./lib/quota-sync.mjs";
 import {
-  DEFAULT_CHECK_MINUTES, parseCheckMinutes, parseWebDavConfig, readHookWebDav, sameWebDavConfig, syncWebDav,
-  webDavConfigFromAuth, webDavCredentials, writeHookWebDav,
+  DEFAULT_CHECK_MINUTES, parseCheckMinutes, parseWebDavConfig, prepareWebDavFolder, readHookWebDav, sameWebDavConfig,
+  webDavAddressError, webDavConfigFromAuth, webDavCredentials, webDavSetupError, writeHookWebDav,
 } from "./lib/webdav.mjs";
 
 const authPath = { path: { id: PROVIDER_ID } };
@@ -136,7 +136,12 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ client, magpie } = 
     ],
   };
   const davPrompts = [
-    { type: "text", key: "folder", ...localizedText("webDavFolder", "message", locale), placeholder: "https://dav.example.com/antigravity/" },
+    { type: "text", key: "folder", ...localizedText("webDavFolder", "message", locale), placeholder: "https://dav.example.com/dav/" },
+    { type: "select", key: "transport", ...localizedText("webDavTransport", "message", locale),
+      options: [
+        { value: "https", ...localizedText("webDavSecure", "label", locale) },
+        { value: "private-http", ...localizedText("webDavAllowHttp", "label", locale) },
+      ] },
     { type: "text", key: "username", ...localizedText("webDavUsername", "message", locale) },
     { type: "password", key: "password", ...localizedText("webDavPassword", "message", locale) },
     { type: "text", key: "checkMinutes", ...localizedText("webDavCheckMinutes", "message", locale),
@@ -159,18 +164,22 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ client, magpie } = 
           if (!lastGood && status !== "desktopWaiting" && status !== "desktopAmbiguous" &&
               !hasDesktopInstallation()) return fail(text.desktopMissing);
         }
+        const existing = await accountForChange();
+        if (signal?.aborted) return fail();
         let config = null;
         if (webDav) {
           if (parseCheckMinutes(inputs?.checkMinutes) === null) return fail(text.webDavCheckInvalid);
-          config = parseWebDavConfig(inputs);
+          const allowPrivateHttp = inputs?.transport === "private-http";
+          const addressError = webDavAddressError(inputs?.folder, allowPrivateHttp);
+          if (addressError) return fail(text[addressError]);
+          config = parseWebDavConfig({ ...inputs, allowPrivateHttp });
           if (!config) return fail(text.webDavInvalid);
           try {
-            await syncWebDav(config, null, { signal, verifyFolder: true });
-          } catch {
-            return fail(text.webDavConnectFailed);
+            config = await prepareWebDavFolder(config, { previous: webDavConfigFromAuth(existing), signal });
+          } catch (error) {
+            return fail(text[webDavSetupError(error)]);
           }
         }
-        const existing = await accountForChange();
         if (signal?.aborted) return fail();
         const before = state();
         const cacheFile = savedCacheLocation(existing) ?? before.cacheFile ?? null;
