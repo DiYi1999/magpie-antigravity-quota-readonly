@@ -1,8 +1,8 @@
 import { PROVIDER_ID, PROVIDER_NAME, readUsageForMagpie } from "./lib/usage.mjs";
 import { getStatusLineState, installStatusLine, uninstallStatusLine } from "./lib/statusline-setup.mjs";
 import { getSystemLocale, localizedText, messages } from "./lib/i18n.mjs";
-import { DESKTOP_KEY, readDesktopSnapshots } from "./lib/desktop.mjs";
-import { watchDesktopQuota } from "./lib/desktop-sync.mjs";
+import { createQuotaSources } from "./lib/sources.mjs";
+import { watchQuotaSync } from "./lib/quota-sync.mjs";
 import {
   parseWebDavConfig, readHookWebDav, sameWebDavConfig, syncWebDav,
   webDavConfigFromAuth, webDavCredentials, writeHookWebDav,
@@ -19,6 +19,7 @@ async function readAuth(getAuth) {
 export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ client, magpie } = {}) => {
   const locale = await getSystemLocale();
   const text = messages(locale);
+  const sources = createQuotaSources();
   // Older Magpie renderers read only the plain label.
   const collectionAction = (id) => ({ id, ...localizedText(id, "label", locale) });
   let autoProvisioned = false;
@@ -49,7 +50,8 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ client, magpie } = 
     stopSync?.();
     activeSync = config;
     verifyAuth = readCurrent;
-    stopSync = config ? watchDesktopQuota(config, {
+    stopSync = config ? watchQuotaSync(config, {
+      sources,
       verify: async () => {
         let checked = false;
         let current;
@@ -101,9 +103,8 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ client, magpie } = 
           await client.auth.lock(authPath, async (stored) => {
             checked = true;
             config = webDavConfigFromAuth(stored);
-            if (stored || autoProvisioned || !magpie?.cardActions || typeof client.auth.set !== "function" ||
-                !readDesktopSnapshots().lastGood) return;
-            await client.auth.set({ ...authPath, body: { type: "api", key: DESKTOP_KEY } });
+            if (stored || autoProvisioned || typeof client.auth.set !== "function") return;
+            await client.auth.set({ ...authPath, body: { type: "api", key: "local" } });
             autoProvisioned = true;
           });
           canReadStored = checked;
@@ -165,11 +166,12 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ client, magpie } = 
           keyless: true,
           authorize: async (_inputs, { signal } = {}) => {
             if (signal?.aborted) return { type: "failed" };
-            const { lastGood, status } = readDesktopSnapshots();
-            if (!lastGood) return { type: "failed", error: text[status] };
+            const { reading, status } = sources.desktop();
+            if (!reading || reading.cached) return { type: "failed", error: text[status] };
+            if (activeSync) return { type: "success", ...webDavCredentials(activeSync) };
             const error = changeWebDavUpload(null);
             if (!error) selectSync(null);
-            return error ? { type: "failed", error } : { type: "success", key: DESKTOP_KEY };
+            return error ? { type: "failed", error } : { type: "success", key: "local" };
           },
         },
       ],
@@ -187,16 +189,19 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ client, magpie } = 
         const auth = await readAuth(getAuth);
         const config = webDavConfigFromAuth(auth);
         selectSync(config, getAuth);
-        const usage = await readUsageForMagpie(() => auth, { locale });
-        if (!magpie?.cardActions || usage.user === DESKTOP_KEY) return usage;
+        const usage = await readUsageForMagpie(() => auth, { locale, sources });
+        if (!magpie?.cardActions) return usage;
         const state = getStatusLineState({ locale });
         if (state.error) {
-          if (!config) return { ...usage, error: state.error };
           usage.windows.push({ name: text.settingsNote, display: state.error, aside: true });
           return usage;
         }
         const waiting = usage.windows.find((window) => window.display === text.waiting);
         if (waiting && state.capture) waiting.display = text.capture[state.capture];
+        if (usage.windows.some(window => window.display === text.waitingSources) &&
+            state.capture && state.capture !== "saved") {
+          usage.windows.push({ name: text.cliSnapshot, display: text.capture[state.capture], aside: true });
+        }
         return {
           ...usage,
           windows: [

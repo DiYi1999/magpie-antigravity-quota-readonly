@@ -17,8 +17,9 @@ import { getStatusLineState, installStatusLine, uninstallStatusLine } from "../l
 import { readCompleteJson } from "../bin/statusline-tee.mjs";
 import { getLanguage } from "../lib/i18n.mjs";
 import { DESKTOP_KEY, readDesktopSnapshots } from "../lib/desktop.mjs";
-import { webDavCredentials } from "../lib/webdav.mjs";
-import { watchDesktopQuota } from "../lib/desktop-sync.mjs";
+import { webDavCredentials, writeHookWebDav } from "../lib/webdav.mjs";
+import { watchQuotaSync } from "../lib/quota-sync.mjs";
+import { createQuotaSources } from "../lib/sources.mjs";
 
 test("Language tags recognize Chinese regions and scripts, and fall back to English", () => {
   for (const tag of ["zh", "zh-SG", "zh-HK", "zh-TW", "ZH-Hant-HK", "zh_CN.UTF-8", " zh-Hans-SG "]) {
@@ -56,26 +57,34 @@ test("PowerTools displays a single private snapshot and never replaces the CLI c
       { bucketId: "bad", remainingFraction: 3 },
     ] }],
   };
-  const options = { desktopOptions: { powertoolsFile }, locale: "en" };
+  const options = { cacheDir: dir, desktopOptions: { powertoolsFile }, locale: "en" };
   const desktop = () => readUsageForMagpie(async () => ({ key: DESKTOP_KEY }), options);
   const cli = () => readUsageForMagpie(async () => ({ key: cliFile }), options);
   saveSnapshot(extractSnapshot({ quota: { "gemini-weekly": { remaining_fraction: 0.5, reset_time: reset } } }), { cacheFile: cliFile });
   const original = fs.readFileSync(cliFile, "utf8");
-  assert.match((await desktop()).windows[0].display, /no readable quota snapshot/i);
+  assert.equal((await desktop()).windows[0].used, 50);
   fs.writeFileSync(powertoolsFile, "{");
-  assert.match((await desktop()).windows[0].display, /no readable quota snapshot/i);
+  assert.equal((await desktop()).windows[0].used, 50);
   assert.equal((await cli()).windows[0].used, 50);
   const raw = JSON.stringify({ [entry.email]: entry });
   fs.writeFileSync(powertoolsFile, raw);
   const usage = await desktop();
-  assert.equal(usage.windows[0].used, 25);
-  assert.equal(usage.windows[0].span, 604800);
-  assert.equal(usage.windows[0].resetsAt, reset);
-  assert.match(usage.windows[1].display, /Agy Powertools/);
+  assert.equal(usage.windows[0].used, 50);
+  const desktopWindow = usage.windows.find(window => window.used === 25);
+  assert.equal(desktopWindow.span, 604800);
+  assert.equal(desktopWindow.resetsAt, reset);
+  assert.ok(usage.windows.some(window => /Agy Powertools/.test(window.display)));
+  assert.ok(fs.existsSync(path.join(dir, "desktop-quota-cache.json")));
+  for (const auth of [null, { key: "local" }]) {
+    const automatic = await readUsageForMagpie(() => auth, options);
+    assert.deepEqual(automatic.windows.filter(window => window.used !== undefined).map(window => window.used), [50, 25]);
+  }
   assert.doesNotMatch(JSON.stringify(usage), /private@example/);
   assert.equal(fs.readFileSync(powertoolsFile, "utf8"), raw);
   fs.writeFileSync(powertoolsFile, JSON.stringify({ [entry.email]: entry, other: entry }));
-  assert.match((await desktop()).windows[0].display, /multiple or unidentified accounts/);
+  const ambiguous = await desktop();
+  assert.equal(ambiguous.windows[0].used, 50);
+  assert.ok(ambiguous.windows.some(window => /multiple or unidentified accounts/.test(window.display)));
   assert.equal((await cli()).windows[0].used, 50);
   assert.equal(fs.readFileSync(cliFile, "utf8"), original);
 });
@@ -181,6 +190,7 @@ test("WebDAV sync publishes CLI and desktop quota, preserves newer data and fall
   const senderState = path.join(dir, "sender");
   const receiverState = path.join(dir, "receiver");
   const desktopState = path.join(dir, "desktop");
+  const remoteOnly = { powertoolsFile: path.join(dir, "no-local-desktop.json") };
   const monitorData = path.join(dir, "monitor");
   fs.mkdirSync(monitorData);
   const reset = "2099-01-01T00:00:00.000Z";
@@ -230,7 +240,9 @@ test("WebDAV sync publishes CLI and desktop quota, preserves newer data and fall
     server.closeAllConnections();
   }));
   const config = { folder: `http://127.0.0.1:${server.address().port}/usage/`, username: mockUser, password: mockPassword };
-  const receive = () => readUsageForMagpie(() => webDavCredentials(config), { locale: "en", cacheDir: receiverState });
+  const receive = () => readUsageForMagpie(() => webDavCredentials(config), {
+    locale: "en", cacheDir: receiverState, desktopOptions: remoteOnly,
+  });
   assert.match((await receive()).windows.at(-1).display, /Waiting for the first/);
 
   const runSender = async (script) => {
@@ -281,7 +293,9 @@ test("WebDAV sync publishes CLI and desktop quota, preserves newer data and fall
 
   const sourceFile = path.join(dir, "quota-snapshots.json");
   const desktopOptions = { powertoolsFile: sourceFile };
-  const desktop = () => readUsageForMagpie(() => webDavCredentials(config), { locale: "en", cacheDir: desktopState });
+  const desktop = () => readUsageForMagpie(() => webDavCredentials(config), {
+    locale: "en", cacheDir: desktopState, desktopOptions,
+  });
   const waitFor = async (predicate) => {
     for (let i = 0; i < 100; i++) {
       if (predicate()) return;
@@ -299,7 +313,21 @@ test("WebDAV sync publishes CLI and desktop quota, preserves newer data and fall
     }));
     fs.renameSync(temp, sourceFile);
   };
-  const stopDesktop = watchDesktopQuota(config, { desktopOptions, cacheDir: desktopState });
+  writeDesktop(observedAt + 500);
+  const waitingForUpload = await readUsageForMagpie(() => webDavCredentials(config), {
+    locale: "en", cacheDir: path.join(dir, "before-upload"), desktopOptions,
+  });
+  assert.equal(waitingForUpload.windows[0].used, 60);
+  assert.match(waitingForUpload.windows.at(-1).display, /local snapshot is newer/);
+  assert.equal(version, 1);
+  offline = true;
+  const firstOffline = await readUsageForMagpie(() => webDavCredentials(config), {
+    locale: "zh-TW", cacheDir: path.join(dir, "first-offline"), desktopOptions,
+  });
+  assert.equal(firstOffline.windows[0].used, 60);
+  assert.match(firstOffline.windows.at(-1).display, /WebDAV 读取失败，当前显示本地快照/);
+  offline = false;
+  const stopDesktop = watchQuotaSync(config, { desktopOptions, cacheDir: desktopState });
   t.after(stopDesktop);
   writeDesktop(observedAt - 1000);
   await waitFor(() => fs.existsSync(desktopState) && fs.readdirSync(desktopState).some(file => file.endsWith("-desktop.json")));
@@ -355,6 +383,26 @@ test("WebDAV sync publishes CLI and desktop quota, preserves newer data and fall
   `);
   assert.deepEqual(JSON.parse(fs.readFileSync(settings, "utf8")), { custom: "keep" });
   assert.equal(fs.existsSync(path.join(senderState, "hook", "webdav-upload.json")), false);
+});
+
+test("Linking a WebDAV folder only makes subsequent CLI snapshots eligible for upload", (t) => {
+  const cacheDir = makeTempDir(t);
+  const hookDir = path.join(cacheDir, "hook");
+  const cacheFile = path.join(cacheDir, "quota-cache.json");
+  const desktopOptions = { powertoolsFile: path.join(cacheDir, "missing.json") };
+  fs.mkdirSync(hookDir);
+  const config = { folder: "https://dav.example.test/quota/", username: "test", password: "fixture" };
+  const snapshot = extractSnapshot({ quota: { "gemini-5h": { remaining_fraction: 0.5 } } });
+  const before = new Date(Date.now() - 1000).toISOString();
+  saveSnapshot({ ...snapshot, updatedAt: before }, { cacheFile });
+  writeHookWebDav(config, hookDir);
+  const sources = createQuotaSources({ cacheDir, desktopOptions });
+  assert.equal(sources.cli(config).syncable, false);
+  assert.equal(sources.cli(config).snapshot.updatedAt, before);
+  const after = new Date(Date.now() + 1000).toISOString();
+  saveSnapshot({ ...snapshot, updatedAt: after }, { cacheFile });
+  assert.equal(sources.cli(config).syncable, true);
+  assert.equal(sources.cli({ ...config, folder: "https://dav.example.test/other/" }).syncable, false);
 });
 
 test("01. Entrypoint exports ONLY one OpenCode v1 async plugin function & unified identifiers", async () => {
@@ -644,7 +692,8 @@ test("10. A fresh plugin installation restores settings while preserving later u
       env: { ...process.env, LC_ALL: process.platform === "win32" ? "zh_CN.UTF-8" : locale,
         MAGPIE_ANTIGRAVITY_QUOTA_READONLY_CACHE_DIR: cacheDir,
         MAGPIE_ANTIGRAVITY_QUOTA_READONLY_SETTINGS_PATH: settingsFile,
-        USERPROFILE: dir, HOME: dir, USAGE_MONITOR_DATA_DIR: "", ANTIGRAVITY_GEMINI_DIR: "" },
+        USERPROFILE: dir, HOME: dir, USAGE_MONITOR_DATA_DIR: "", ANTIGRAVITY_GEMINI_DIR: "",
+        AG_METER_STATE_DIR: path.join(dir, "context") },
       input: source, encoding: "utf8", timeout: 5000, windowsHide: true,
     });
     assert.equal(result.status, 0, result.error?.message || result.stderr);
@@ -675,8 +724,8 @@ test("10. A fresh plugin installation restores settings while preserving later u
     await auto.config({});
     await auto.config({});
     assert.equal(saves, 1);
-    assert.equal(stored.key, "desktop-powertools");
-    assert.equal((await auto.auth.usage(async () => stored)).windows[0].used, 50);
+    assert.equal(stored.key, "local");
+    assert.equal((await auto.auth.usage(async () => stored)).windows.find(window => window.used !== undefined)?.used, 50);
     assert.deepEqual(await auth.methods.find(method => method.labels?.en?.startsWith("Check desktop quota")).authorize(), { type: "success", key: stored.key });
     assert.equal(fs.readFileSync(settingsFile, "utf8"), untouched);
     const card = await usage();
@@ -688,7 +737,7 @@ test("10. A fresh plugin installation restores settings while preserving later u
     assert.equal(button.labels.zh, "启用本地采集");
     assert.equal(button.confirm, undefined);
     assert.match(card.windows.at(-2).display, /statusLine.*移除.*恢复设置/);
-    assert.match(card.windows.at(-1).display, /CLI.*检查桌面端额度/);
+    assert.match(card.windows.at(-1).display, /自动检查 CLI.*桌面快照/);
     const controller = new AbortController();
     controller.abort();
     const before = fs.readFileSync(settingsFile, "utf8");

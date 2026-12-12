@@ -1,6 +1,6 @@
 {
   "name": "magpie-antigravity-quota-readonly",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "type": "module",
   "main": "./index.mjs",
   "description": "Read-only Antigravity quota card for Magpie. Displays agy CLI snapshots or desktop data from Agy Powertools, agy-max, Usage Monitor, and Context Viewer.",
