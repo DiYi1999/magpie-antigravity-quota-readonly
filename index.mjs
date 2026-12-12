@@ -1,7 +1,9 @@
-import { PROVIDER_ID, PROVIDER_NAME, readUsageForMagpie } from "./lib/usage.mjs";
+import { PROVIDER_ID, PROVIDER_NAME, customCacheFile, readUsageForMagpie } from "./lib/usage.mjs";
 import { getStatusLineState, installStatusLine, uninstallStatusLine } from "./lib/statusline-setup.mjs";
 import { getSystemLocale, localizedText, messages } from "./lib/i18n.mjs";
 import { createQuotaSources } from "./lib/sources.mjs";
+import { hasDesktopInstallation, readDesktopSnapshots } from "./lib/desktop.mjs";
+import { collectionMode } from "./lib/collection-mode.mjs";
 import { prepareCacheLocation, savedCacheLocation } from "./lib/cache-location.mjs";
 import { watchQuotaSync } from "./lib/quota-sync.mjs";
 import {
@@ -9,272 +11,312 @@ import {
   webDavConfigFromAuth, webDavCredentials, writeHookWebDav,
 } from "./lib/webdav.mjs";
 
+const authPath = { path: { id: PROVIDER_ID } };
+const modeButtons = [
+  ["modeCli", "cli", false],
+  ["modeDesktop", "desktop", false],
+  ["modeBoth", "both", false],
+  ["modeCliDav", "cli", true],
+  ["modeDesktopDav", "desktop", true],
+  ["modeBothDav", "both", true],
+];
+
 async function readAuth(getAuth) {
   try {
     return await getAuth?.();
   } catch {
-    return null;
+    return undefined;
   }
+}
+
+function withCacheFile(credentials, cacheFile) {
+  const metadata = { ...credentials.metadata };
+  if (cacheFile) metadata.quotaCacheFile = cacheFile;
+  else delete metadata.quotaCacheFile;
+  return { key: credentials.key, metadata };
 }
 
 export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ client, magpie } = {}) => {
   const locale = await getSystemLocale();
   const text = messages(locale);
   const sources = createQuotaSources();
-  // Older Magpie renderers read only the plain label.
-  const collectionAction = (id) => ({ id, ...localizedText(id, "label", locale) });
-  let autoProvisioned = false;
-  let activeSync = null;
-  let activeCacheFile = null;
-  let stopSync;
+  const state = () => getStatusLineState({ locale });
+  const actionLabel = (id) => ({ id, ...localizedText(id, "label", locale) });
+  const fail = (error) => ({ type: "failed", error });
+  let lockSupported = typeof client?.auth?.lock === "function";
+  let observedAuth;
+  let active;
+  let stopWatch;
   let verifyAuth;
-  let canReadStored = typeof client?.auth?.lock === "function";
-  const authPath = { path: { id: PROVIDER_ID } };
-  const changeWebDavUpload = (config) => {
+
+  async function storedAuth() {
+    if (!lockSupported) return { known: false };
+    try {
+      let known = false;
+      let auth;
+      await client.auth.lock(authPath, (stored) => {
+        known = true;
+        auth = stored ?? null;
+      });
+      lockSupported = known;
+      return { known, auth };
+    } catch {
+      return { known: false };
+    }
+  }
+
+  function observe(auth, getAuth) {
+    if (auth !== undefined) observedAuth = auth;
+    if (getAuth) verifyAuth = getAuth;
+    const current = auth === undefined ? observedAuth : auth;
+    const mode = collectionMode(current);
+    const config = webDavConfigFromAuth(current);
+    const cacheFile = savedCacheLocation(current);
+    if (active?.mode.id === mode.id && active.mode.legacy === mode.legacy &&
+        active.cacheFile === cacheFile && sameWebDavConfig(active.config, config) &&
+        active.config?.checkMinutes === config?.checkMinutes) return;
+    stopWatch?.();
+    stopWatch = undefined;
+    const next = { mode, config, cacheFile };
+    active = next;
+    if (!mode.desktop || (mode.legacy && !config)) return;
+    stopWatch = watchQuotaSync(config, {
+      sources, cacheFile, includeCli: mode.cli,
+      verify: async () => {
+        const stored = await storedAuth();
+        const current = stored.known ? stored.auth : await readAuth(verifyAuth);
+        if (active !== next) return false;
+        if (current !== undefined) observe(current);
+        return active === next;
+      },
+    });
+  }
+
+  async function accountForChange() {
+    const stored = await storedAuth();
+    return stored.known ? stored.auth : observedAuth;
+  }
+
+  function setCliUpload(config) {
     try {
       writeHookWebDav(config);
       return null;
     } catch {
       return text.webDavSetupFailed;
     }
+  }
+
+  function startCli(config, cacheFile, before = state()) {
+    const result = installStatusLine({ locale, cacheFile, webDav: Boolean(config) });
+    if (!result.ok) return result;
+    const error = setCliUpload(config);
+    if (!error) return result;
+    if (!before.canRestore) uninstallStatusLine({ locale });
+    return { ok: false, error };
+  }
+
+  function stopCli(cleanupRetained = false) {
+    const result = uninstallStatusLine({ locale, cleanupRetained });
+    if (!result.ok) return result;
+    const error = setCliUpload(null);
+    return error ? { ok: false, error } : result;
+  }
+
+  function accept(credentials) {
+    verifyAuth = undefined;
+    observe(credentials);
+    return { type: "success", ...credentials };
+  }
+
+  const desktopPrompt = {
+    type: "select", key: "desktopReady", ...localizedText("desktopInstallPrompt", "message", locale),
+    options: [
+      { value: "continue", ...localizedText("desktopCheckContinue", "label", locale) },
+      { value: "cancel", ...localizedText("desktopCheckCancel", "label", locale) },
+    ],
   };
-  const connectExistingCli = (config, cacheFile) => {
-    const sameConnection = sameWebDavConfig(config, readHookWebDav());
-    if (sameConnection && !cacheFile) return null;
-    const result = installStatusLine({ locale, webDav: true, existingOnly: true, cacheFile: cacheFile ?? undefined });
-    if (!result.ok) return result.error;
-    if (result.skipped) return changeWebDavUpload(null);
-    return sameConnection ? null : changeWebDavUpload(config);
-  };
-  const selectSync = (config, readCurrent, cacheFile = activeCacheFile) => {
-    if (sameWebDavConfig(activeSync, config) && activeCacheFile === cacheFile &&
-        activeSync?.checkMinutes === config?.checkMinutes) {
-      if (readCurrent) verifyAuth = readCurrent;
-      return;
-    }
-    stopSync?.();
-    activeSync = config;
-    activeCacheFile = cacheFile;
-    verifyAuth = readCurrent;
-    stopSync = config ? watchQuotaSync(config, {
-      sources, cacheFile,
-      verify: async () => {
-        let checked = false;
-        let current;
-        if (canReadStored) {
-          await client.auth.lock(authPath, (stored) => {
-            checked = true;
-            current = stored;
-          });
-          canReadStored = checked;
+  const davPrompts = [
+    { type: "text", key: "folder", ...localizedText("webDavFolder", "message", locale), placeholder: "https://dav.example.com/antigravity/" },
+    { type: "text", key: "username", ...localizedText("webDavUsername", "message", locale) },
+    { type: "password", key: "password", ...localizedText("webDavPassword", "message", locale) },
+    { type: "text", key: "checkMinutes", ...localizedText("webDavCheckMinutes", "message", locale),
+      placeholder: String(DEFAULT_CHECK_MINUTES),
+      validate: value => parseCheckMinutes(value) === null ? text.webDavCheckInvalid : undefined },
+  ];
+
+  const methods = modeButtons.map(([label, id, webDav]) => {
+    const mode = collectionMode({ metadata: { quotaSourceMode: id } });
+    const prompts = [...(mode.desktop ? [desktopPrompt] : []), ...(webDav ? davPrompts.map(prompt =>
+      mode.desktop ? { ...prompt, when: { key: "desktopReady", op: "eq", value: "continue" } } : prompt) : [])];
+    return {
+      type: "api", keyless: true, ...localizedText(label, "label", locale),
+      ...(prompts.length ? { prompts } : {}),
+      authorize: async (inputs, { signal } = {}) => {
+        if (signal?.aborted) return fail();
+        if (mode.desktop) {
+          if (inputs?.desktopReady !== "continue") return fail(text.desktopCheckCancelled);
+          const { lastGood, status } = readDesktopSnapshots();
+          if (!lastGood && status !== "desktopWaiting" && status !== "desktopAmbiguous" &&
+              !hasDesktopInstallation()) return fail(text.desktopMissing);
         }
-        if (!checked && verifyAuth) {
-          current = await verifyAuth();
-          checked = true;
+        let config = null;
+        if (webDav) {
+          if (parseCheckMinutes(inputs?.checkMinutes) === null) return fail(text.webDavCheckInvalid);
+          config = parseWebDavConfig(inputs);
+          if (!config) return fail(text.webDavInvalid);
+          try {
+            await syncWebDav(config, null, { signal, verifyFolder: true });
+          } catch {
+            return fail(text.webDavConnectFailed);
+          }
         }
-        if (!sameWebDavConfig(activeSync, config)) return false;
-        if (!checked) return true;
-        const stored = webDavConfigFromAuth(current);
-        if (sameWebDavConfig(config, stored)) {
-          const currentCache = savedCacheLocation(current);
-          if (stored.checkMinutes === config.checkMinutes && currentCache === cacheFile) return true;
-          selectSync(stored, verifyAuth, currentCache);
-          return false;
-        }
-        selectSync(null);
-        if (sameWebDavConfig(config, readHookWebDav())) changeWebDavUpload(null);
-        return false;
+        const existing = await accountForChange();
+        if (signal?.aborted) return fail();
+        const before = state();
+        const cacheFile = savedCacheLocation(existing) ?? before.cacheFile ?? null;
+        const result = mode.cli ? startCli(config, cacheFile, before) : stopCli();
+        if (!result.ok) return fail(result.error);
+        const credentials = withCacheFile(config ? webDavCredentials(config) : { key: "local" }, cacheFile);
+        credentials.metadata.quotaSourceMode = id;
+        return accept(credentials);
       },
-    }) : undefined;
-  };
-  const cacheCredentials = (credentials, file) => file
-    ? { ...credentials, metadata: { ...credentials.metadata, quotaCacheFile: file } }
-    : credentials;
-  const activate = (cacheFile) => {
-    // Older hosts without card actions cannot restore settings from the card.
-    if (magpie?.cardActions || cacheFile || activeCacheFile) {
-      const result = installStatusLine({ locale, cacheFile, existingOnly: !magpie?.cardActions });
-      if (!result.ok) return { type: "failed", error: result.error };
-    }
-    const error = changeWebDavUpload(null);
-    if (error) return { type: "failed", error };
-    selectSync(null, undefined, cacheFile);
-    return { type: "success", ...cacheCredentials({ key: "local" }, cacheFile) };
-  };
+    };
+  });
+
+  methods.push(
+    {
+      type: "api", keyless: true, ...localizedText("customCache", "label", locale),
+      prompts: [{ type: "text", key: "path", ...localizedText("cachePathPrompt", "message", locale),
+        placeholder: process.platform === "win32" ? "D:/quota" : "~/quota" }],
+      authorize: async (inputs, { signal } = {}) => {
+        const existing = await accountForChange();
+        if (signal?.aborted) return fail();
+        if (existing === undefined) return fail(text.openUsageFirst);
+        let cacheFile = null;
+        if (inputs?.path?.trim() !== "local") {
+          try {
+            cacheFile = prepareCacheLocation(inputs?.path);
+            if (!cacheFile) return fail(text.chooseLocal);
+          } catch (error) {
+            return fail(error.code === "INVALID_QUOTA_CACHE" ? text.invalidQuotaCache : text.quotaCacheWriteFailed);
+          }
+        }
+        if (collectionMode(existing).cli) {
+          const result = installStatusLine({ locale, cacheFile, existingOnly: true });
+          if (!result.ok) return fail(result.error);
+        }
+        const credentials = withCacheFile(existing ?? { key: "local", metadata: { quotaSourceMode: "none" } }, cacheFile);
+        observe(credentials);
+        return { type: "success", ...credentials };
+      },
+    },
+    {
+      type: "api", keyless: true, ...localizedText("restoreProvider", "label", locale),
+      authorize: async (_inputs, { signal } = {}) => {
+        const existing = await accountForChange();
+        if (signal?.aborted) return fail();
+        if (existing === undefined) return fail(text.openUsageFirst);
+        const result = stopCli();
+        if (!result.ok) return fail(result.error);
+        const credentials = withCacheFile(existing ?? { key: "local", metadata: { quotaSourceMode: "none" } },
+          savedCacheLocation(existing));
+        observe(credentials);
+        return { type: "success", ...credentials };
+      },
+    },
+  );
+
   return {
     config: async (cfg) => {
       cfg.provider ??= {};
       cfg.provider[PROVIDER_ID] ??= {
-        name: PROVIDER_NAME,
-        npm: "@ai-sdk/openai-compatible",
-        api: "http://127.0.0.1:0",
-        models: {},
+        name: PROVIDER_NAME, npm: "@ai-sdk/openai-compatible", api: "http://127.0.0.1:0", models: {},
       };
-      // Only use hosts that can inspect the existing account under their auth lock.
-      if (canReadStored) {
-        try {
-          let checked = false;
-          let config;
-          let cacheFile = null;
-          await client.auth.lock(authPath, async (stored) => {
-            checked = true;
-            config = webDavConfigFromAuth(stored);
-            cacheFile = savedCacheLocation(stored);
-            if (stored || autoProvisioned || typeof client.auth.set !== "function") return;
-            await client.auth.set({ ...authPath, body: { type: "api", key: "local" } });
-            autoProvisioned = true;
-          });
-          canReadStored = checked;
-          if (checked) {
-            if (config) connectExistingCli(config, cacheFile);
-            else if (readHookWebDav()) changeWebDavUpload(null);
-            selectSync(config, undefined, cacheFile);
-          }
-        } catch {
-          // A host that cannot persist the local marker still offers diagnostics.
+      const stored = await storedAuth();
+      if (stored.known) {
+        const mode = collectionMode(stored.auth);
+        const config = webDavConfigFromAuth(stored.auth);
+        const hookConfig = readHookWebDav();
+        if (mode.legacy && config && !sameWebDavConfig(config, hookConfig)) {
+          const result = installStatusLine({ locale, webDav: true, existingOnly: true,
+            cacheFile: savedCacheLocation(stored.auth) ?? undefined });
+          if (result.ok && !result.skipped) setCliUpload(config);
+        } else if (!config && hookConfig) {
+          setCliUpload(null);
         }
+        observe(stored.auth);
       }
     },
     auth: {
-      provider: PROVIDER_ID,
-      keepAlive: false,
-      single: true,
-      methods: [
-        {
-          type: "api",
-          ...localizedText("activate"),
-          keyless: true,
-          authorize: async (_inputs, { signal } = {}) =>
-            signal?.aborted ? { type: "failed" } : activate(null),
-        },
-        {
-          type: "api",
-          ...localizedText("customCache", "label", locale),
-          keyless: true,
-          prompts: [{ type: "text", key: "path", ...localizedText("cachePathPrompt", "message", locale),
-            placeholder: process.platform === "win32" ? "D:/quota" : "~/quota" }],
-          authorize: async (inputs, { signal } = {}) => {
-            if (signal?.aborted) return { type: "failed" };
-            if (inputs?.path?.trim() === "local") return activate(null);
-            try {
-              const file = prepareCacheLocation(inputs?.path);
-              return file ? activate(file) : { type: "failed", error: text.chooseLocal };
-            } catch (error) {
-              const message = error.code === "INVALID_QUOTA_CACHE" ? text.invalidQuotaCache : text.quotaCacheWriteFailed;
-              return { type: "failed", error: message };
-            }
-          },
-        },
-        {
-          type: "api",
-          ...localizedText("enableWebDav", "label", locale),
-          keyless: true,
-          prompts: [
-            { type: "text", key: "folder", ...localizedText("webDavFolder", "message", locale), placeholder: "https://dav.example.com/antigravity/" },
-            { type: "text", key: "username", ...localizedText("webDavUsername", "message", locale) },
-            { type: "password", key: "password", ...localizedText("webDavPassword", "message", locale) },
-            { type: "text", key: "checkMinutes", ...localizedText("webDavCheckMinutes", "message", locale),
-              placeholder: String(DEFAULT_CHECK_MINUTES),
-              validate: value => parseCheckMinutes(value) === null ? text.webDavCheckInvalid : undefined },
-          ],
-          authorize: async (inputs, { signal } = {}) => {
-            if (parseCheckMinutes(inputs?.checkMinutes) === null) return { type: "failed", error: text.webDavCheckInvalid };
-            const config = parseWebDavConfig(inputs);
-            if (!config) return { type: "failed", error: text.webDavInvalid };
-            try {
-              await syncWebDav(config, null, { signal, verifyFolder: true });
-            } catch {
-              return { type: "failed", error: text.webDavConnectFailed };
-            }
-            if (signal?.aborted) return { type: "failed" };
-            const cacheFile = activeCacheFile ?? getStatusLineState({ locale }).cacheFile ?? null;
-            const error = connectExistingCli(config, cacheFile);
-            if (error) return { type: "failed", error };
-            selectSync(config, undefined, cacheFile);
-            return { type: "success", ...cacheCredentials(webDavCredentials(config), cacheFile) };
-          },
-        },
-        {
-          type: "api",
-          ...localizedText("activateDesktop"),
-          keyless: true,
-          authorize: async (_inputs, { signal } = {}) => {
-            if (signal?.aborted) return { type: "failed" };
-            const { reading, status } = sources.desktop();
-            if (!reading || reading.cached) return { type: "failed", error: text[status] };
-            if (activeSync) return { type: "success", ...cacheCredentials(webDavCredentials(activeSync), activeCacheFile) };
-            const error = changeWebDavUpload(null);
-            if (!error) selectSync(null);
-            return error ? { type: "failed", error } : { type: "success", ...cacheCredentials({ key: "local" }, activeCacheFile) };
-          },
-        },
-      ],
+      provider: PROVIDER_ID, keepAlive: false, single: true, methods,
       loader: async (getAuth) => {
-        const auth = await readAuth(getAuth);
-        selectSync(webDavConfigFromAuth(auth), getAuth, savedCacheLocation(auth));
+        observe(await readAuth(getAuth), getAuth);
         return {
           fetch: async () => {
-            throw new Error(
-              "magpie-antigravity-quota-readonly is strictly read-only and does not proxy model requests."
-            );
+            throw new Error("magpie-antigravity-quota-readonly is strictly read-only and does not proxy model requests.");
           },
         };
       },
       usage: async (getAuth) => {
         const auth = await readAuth(getAuth);
-        const config = webDavConfigFromAuth(auth);
-        selectSync(config, getAuth, savedCacheLocation(auth));
+        observe(auth, getAuth);
         const usage = await readUsageForMagpie(() => auth, { locale, sources });
         if (!magpie?.cardActions) return usage;
-        const state = getStatusLineState({ locale });
-        if (state.error) {
-          usage.windows.push({ name: text.settingsNote, display: state.error, aside: true });
+        const mode = collectionMode(auth);
+        const current = state();
+        if (current.error) {
+          usage.windows.push({ name: text.settingsNote, display: current.error, aside: true });
           return usage;
         }
-        const waiting = usage.windows.find((window) => window.display === text.waiting);
-        if (waiting && state.capture) waiting.display = text.capture[state.capture];
-        if (usage.windows.some(window => window.display === text.waitingSources) &&
-            state.capture && state.capture !== "saved") {
-          usage.windows.push({ name: text.cliSnapshot, display: text.capture[state.capture], aside: true });
+        const diagnostic = usage.windows.find((window) => window.display === text.waiting);
+        if (diagnostic && current.capture) diagnostic.display = text.capture[current.capture];
+        if (mode.cli && usage.windows.some(window => window.display === text.waitingSources) &&
+            current.capture && current.capture !== "saved") {
+          usage.windows.push({ name: text.cliSnapshot, display: text.capture[current.capture], aside: true });
         }
-        const actions = state.retained
-          ? state.matchesInstalled ? [collectionAction("enable"), collectionAction("restore")]
-            : state.canCleanup ? [{ ...collectionAction("cleanup"), ...localizedText("cleanupConfirm", "confirm", locale) }] : []
-          : [collectionAction(state.canRestore ? "restore" : "enable")];
+        const actions = [];
+        if (current.retained && current.canCleanup) {
+          actions.push({ ...actionLabel("cleanup"), ...localizedText("cleanupConfirm", "confirm", locale) });
+        } else if (current.canRestore && (!current.retained || current.matchesInstalled)) {
+          actions.push(actionLabel("restore"));
+        }
+        if (mode.cli && (!current.canRestore || (current.retained && current.matchesInstalled))) {
+          actions.push(actionLabel("enable"));
+        }
+        const status = current.retained ? text.retained : mode.cli && !current.canRestore ? text.inactive : "";
         return {
           ...usage,
           windows: [
-            ...(state.retained ? [{ name: text.collection, display: text.retained, aside: true }]
-              : state.canRestore ? [] : [{ name: text.collection, display: text.inactive, aside: true }]),
+            ...(status ? [{ name: text.collection, display: status, aside: true }] : []),
             ...usage.windows,
-            { name: text.settingsNote, display: text.settingsHelp, aside: true },
-            { name: text.scopeNote, display: config ? text.webDavScopeHelp : text.scopeHelp, aside: true },
+            ...(mode.cli || current.canRestore ? [{ name: text.settingsNote, display: text.settingsHelp, aside: true }] : []),
+            { name: text.scopeNote, display: text["scope_" + mode.id], aside: true },
           ],
           actions,
         };
       },
       action: async (getAuth, _provider, { id }) => {
         if (!["enable", "restore", "cleanup"].includes(id)) throw new Error(text.unknownAction);
-        const auth = id === "enable" ? await readAuth(getAuth) : null;
-        const config = webDavConfigFromAuth(auth);
-        const cacheFile = savedCacheLocation(auth);
-        const result = id === "enable"
-          ? installStatusLine({ locale, webDav: Boolean(config), cacheFile })
-          : uninstallStatusLine({ locale, cleanupRetained: id === "cleanup" });
-        if (!result.ok) throw new Error(result.error);
-        if (config) {
-          const error = changeWebDavUpload(config);
-          if (error) throw new Error(error);
+        const supplied = await readAuth(getAuth);
+        const auth = supplied === undefined ? observedAuth : supplied;
+        observe(auth, getAuth);
+        if (id === "enable") {
+          if (!collectionMode(auth).cli) throw new Error(text.chooseCliMode);
+          const result = startCli(webDavConfigFromAuth(auth), savedCacheLocation(auth));
+          if (!result.ok) throw new Error(result.error);
+          return localizedText("enabled", "message", locale);
         }
-        const key = id === "enable" ? "enabled" : result.restored === "retained" ? "retained"
-          : id === "cleanup" ? "cleaned" : result.restored === "untouched" ? "kept" : "restored";
+        const result = stopCli(id === "cleanup");
+        if (!result.ok) throw new Error(result.error);
+        const key = result.restored === "retained" ? "retained" : id === "cleanup" ? "cleaned"
+          : result.restored === "untouched" ? "kept" : "restored";
         return localizedText(key, "message", locale);
       },
     },
     provider: {
       id: PROVIDER_ID,
       models: async (_provider, { auth } = {}) => {
-        if (auth) selectSync(webDavConfigFromAuth(auth), undefined, savedCacheLocation(auth));
+        if (auth) observe(auth);
         return {};
       },
     },

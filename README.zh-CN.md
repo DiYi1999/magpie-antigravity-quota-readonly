@@ -27,31 +27,31 @@ Google Gemini 与 Antigravity 严禁通过反代等方式将订阅模型转发�
 - **零模型暴露**：向 Magpie 声明暴露 `0` 个模型（`models: {}`）并在 `loader.fetch` 层显式拒绝一切请求，绝不混入任何 Agent 的模型选择器。
 - **兼容已有 HUD 和保护隐私**。启用前保存原有 `statusLine` 值，原本启用的 HUD 可以继续运行。快照只保存额度和选定的用量指标，省略邮箱、会话标识和标题、记录文件路径及工作区路径。
 
-### 4. 安装并启用本地采集
+### 4. 安装并选择采集方式
 
-#### agy CLI
+在 **Magpie → 插件** 中安装 `github:DiYi1999/magpie-antigravity-quota-readonly`，然后到 **供应商 → antigravity-quota-readonly** 选择采集方式。
 
-1. 在 **Magpie → 插件** 中输入 `github:DiYi1999/magpie-antigravity-quota-readonly` 并安装。
-2. 关闭正在运行的 `agy` 会话。在 **供应商** 中打开 **antigravity-quota-readonly**，选择 **激活本地用量卡片**，或通过 **自定义本地缓存路径** 提交路径。激活会在同一步配置 `agy` 的 `statusLine` 并启用采集。若配置失败，Magpie 会在保存激活前提示原因。
-3. 打开新的 `agy` 交互会话并正常使用，即可生成额度快照。
+| 使用方式 | 仅在本机查看 | 同时开启 WebDAV 多端同步 |
+| --- | --- | --- |
+| agy CLI | **我主要使用CLI，激活用量卡片** | **我主要使用CLI，且开启WebDAV多端同步** |
+| 桌面端等 | **我使用桌面端等，激活用量卡片** | **我使用桌面端等，且开启WebDAV多端同步** |
+| 两者都用 | **我同时使用CLI和桌面端等，激活卡片** | **我同时使用CLI和桌面端等，且开启WebDAV多端同步** |
 
-卡片按钮需要 Magpie `0.1.5169` 或更新版本。没有卡片按钮的版本可以激活卡片，再用 `npm run setup` 单独配置钩子。默认卡片读取钩子写入的缓存。选择 **自定义本地缓存路径** 时，卡片读取所填的文件，填 `local` 则使用默认缓存。钩子和恢复记录存放在独立的本地目录。以后停用采集后，可以在用量卡片重新启用。
+- **CLI。** 选择含 CLI 的模式前，请关闭正在运行的 `agy` 会话。激活时会配置 `statusLine`，并保留原有状态栏。打开新的 `agy` 交互会话并正常使用，即可生成快照。若一直没有数据，卡片会区分钩子尚未运行、没有可用额度和本地写入失败。`/statusline help` 可查看帮助，直接输入 `/statusline` 会切换状态栏开关。
+- **桌面端。** 按指南安装任意一个受支持的扩展，并打开其额度面板，让它保存首份快照。[Agy Powertools](https://github.com/WhiteBr1ck/agy-powertools)、[agy-max](https://github.com/wangbingnan136/agy-max)、[Antigravity Usage Monitor](https://github.com/yuhuan-dev/antigravity-usage-monitor)、[Antigravity Context Viewer](https://github.com/elviscjn-cjn/antigravity-context-viewer)。使用 Context Viewer 时，请开启逐轮额度统计并完成一轮对话。点击继续时 Magpie 会检查扩展。插件宿主运行期间会监听扩展文件。尚无快照或账号存在歧义时，卡片会显示提示。
+- **WebDAV。** 填写已存在的 HTTPS WebDAV 文件夹、用户名、密码及补查间隔（分钟，默认 2）。同一 Antigravity 账号在各设备使用同一个文件夹。每台设备均可上传其所选来源的新快照，也可读取同步结果。卡片显示最新读数，WebDAV 读取失败时会标明是否回退到本地快照。
 
-CLI 采集需要运行 `agy` 的交互会话。
+要更换来源或关闭 WebDAV，回到供应商页面重新选择模式，设置成功后生效。旧账号在主动切换模式前沿用原有行为。切换到仅桌面端时会停用本插件的 CLI 钩子，选择左列的本机模式会关闭 WebDAV。
 
-启用后没有数据时，打开新的 `agy` 交互会话。用量卡片会区分钩子尚未运行、没有可用额度数据和本地写入失败。`/statusline help` 可以查看命令帮助，直接输入 `/statusline` 会切换状态栏开关。
+**我要指定快照保存路径** 独立于采集模式。可以填本地文件夹或 JSON 文件的绝对路径，也可以填 `local` 恢复默认位置。填写文件夹时，插件会沿用或创建其中的 `quota-cache.json`。该设置指定本插件的写入位置，桌面扩展的源文件仍保存在各自目录。
 
-Windows 上，`agy` 通过 `cmd /c` 运行一个 `.cmd` 启动器，再启动 Node.js 或 Bun。安装会先自检，通过后才写入 `agy` 设置。本地盘路径可包含中文和空格，包含 `%` 或 `!` 的路径会在配置阶段被拒绝。要替换已经部署的旧钩子，先在用量卡片恢复原设置，再启用采集并打开新的 CLI 会话。
+**我要卸载插件，恢复agy设置** 和用量卡片上的恢复按钮执行同一项 CLI 清理。详见下方的**恢复设置并移除插件**。
 
-#### Antigravity 桌面端
+卡片按钮需要 Magpie `0.1.5169` 或更新版本。若旧版 Magpie 的供应商页无法读取原账号，请先打开已有用量卡片，以便保留模式和 WebDAV 配置。也可从本地仓库运行 `npm run uninstall-hook` 恢复钩子。
 
-1. 在 [Agy Powertools](https://github.com/WhiteBr1ck/agy-powertools)、[agy-max](https://github.com/wangbingnan136/agy-max)、[Antigravity Usage Monitor](https://github.com/yuhuan-dev/antigravity-usage-monitor) 或 [Antigravity Context Viewer](https://github.com/elviscjn-cjn/antigravity-context-viewer) 中选一个，按其指南安装，然后打开扩展的额度面板，让它保存本地数据。使用 Context Viewer 时，需要开启逐轮额度统计并完成一轮对话，让它保存实测记录。
-2. 安装或重新加载本 Magpie 插件，再打开 **用量**。启动时有可用桌面快照、该供应商尚无账号，且 Magpie 提供账户锁接口时，插件会自动创建桌面卡片所需的本地占位账号。
-3. 若卡片没有出现，到 **供应商 → antigravity-quota-readonly → 检查桌面端额度（PowerTools、agy-max、Usage Monitor、Context Viewer）** 排查。入口会区分未发现扩展数据、快照不可用和账号歧义。如果快照可用，也能在 Magpie `0.1.5593` 等不支持自动注册的版本上手动打开桌面卡片。
+Windows 上，`agy` 通过 `cmd /c` 运行一个 `.cmd` 启动器，再启动 Node.js 或 Bun。安装自检通过后才写入 `agy` 设置。本地盘路径可包含中文和空格。配置阶段会拒绝包含 `%` 或 `!` 的路径。
 
-已有 CLI 或自定义缓存账号继续使用原来源。如果之前启用了 CLI 钩子且想停用，请在切换来源前从用量卡片恢复设置。桌面激活无需安装 CLI 钩子。这些扩展均由第三方维护，文件格式和行为可能随版本变化。本集成只读取已保存的额度文件。
-
-支持多语言字段的 Magpie 会按界面语言显示供应商登录选项、卡片按钮和操作成功提示。只读取默认按钮文案或成功提示的版本使用系统语言。用量钩子收不到界面语言，额度详情和卡片说明也跟随系统。中文系统使用简体中文，其余语言使用英文。
+支持本地化字段的 Magpie 会按界面语言显示提示、入口和卡片操作。用量详情和默认文案跟随系统语言。中文系统使用简体中文，其余语言使用英文。
 
 ### 5. 技术手段
 
@@ -94,7 +94,7 @@ Magpie 原生用量页 & 托盘  ◄──  零模型只读供应商（`antigrav
 | 模型反代 / 转发 | 是（向网关注册模型） | **否（暴露 `0` 模型，显式阻断 `fetch`）** |
 | 接触 Google OAuth 凭据 | 通常需要 | **否（仅本地占位标签激活卡片）** |
 | 后台轮询 `agy /usage` | 是（存在风控误伤风险） | **否（Magpie 侧 `0` 子进程调用）** |
-| Magpie 侧网络请求 | 有 | **0 请求（纯读本地 JSON 文件）** |
+| Magpie 侧网络请求 | 有 | **本机模式只读文件。开启同步时连接用户配置的 WebDAV 服务器。** |
 | Magpie 用量页和托盘 | 取决于插件 | **原生额度窗口、重置时间和 Magpie 记录的历史走势** |
 
 ---
@@ -118,11 +118,11 @@ agy -p "/usage" --output-format json | node bin/setup.mjs import
 
 ## 恢复设置并移除插件
 
-桌面激活不会创建 CLI 钩子。如果也曾启用 CLI 钩子，移除前按需切回 CLI 卡片并恢复设置。移除本插件不会卸载这些桌面扩展或删除它们的数据。
+移除本插件不会卸载桌面扩展或删除它们的数据。
 
-关闭运行中的 `agy`，在用量卡片点击 **停用并恢复agy设置（移除此插件前点击此处）**，恢复成功后再去 Magpie 插件页移除。恢复会保留用户后来修改的其他设置和后来换用的 HUD。若 `statusLine` 仍指向采集脚本，但开关或间距等已被修改，插件会提示冲突并保留恢复记录。可先切换为自己的 HUD 来保留当前设置，或撤销与采集脚本相关的修改后重试。
+关闭运行中的 `agy`，在供应商页点击 **我要卸载插件，恢复agy设置**，或在用量卡片点击 **停用并恢复agy设置（移除此插件前点击此处）**。确认恢复结果后再从 Magpie 移除。恢复会保留用户后来修改的其他设置和后来换用的 HUD。若 `statusLine` 仍指向采集脚本，但开关或间距等已被修改，插件会提示冲突并保留恢复记录。可先切换为自己的 HUD 来保留当前设置，或撤销与采集脚本相关的修改后重试。
 
-如果忘记停用就移除了插件，在同一台机器、同一系统用户下重新安装，按需重新激活供应商后，即可在用量页恢复，前提是本地恢复记录完整。Magpie 的原生「移除」不会执行恢复。
+如果忘记停用就移除了插件，在同一台机器、同一系统用户下重新安装，可从供应商页或用量卡片恢复，前提是本地恢复记录完整。Magpie 的原生「移除」不会执行恢复。
 
 - **钩子与恢复记录**。Windows 为 `%LOCALAPPDATA%\magpie-antigravity-quota-readonly\hook`。macOS 和 Linux 为 `~/.local/share/magpie-antigravity-quota-readonly/hook`，设置了 `$XDG_DATA_HOME` 时使用对应目录。
 - **额度快照**。Windows 为 `%LOCALAPPDATA%\magpie-antigravity-quota-readonly\quota-cache.json`。macOS 和 Linux 为 `~/.cache/magpie-antigravity-quota-readonly/quota-cache.json`，设置了 `$XDG_CACHE_HOME` 时使用对应目录。恢复后可按需删除快照。

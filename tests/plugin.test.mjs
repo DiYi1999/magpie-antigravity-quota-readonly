@@ -78,7 +78,7 @@ test("PowerTools displays a single private snapshot and never replaces the CLI c
   assert.ok(fs.existsSync(path.join(dir, "desktop-quota-cache.json")));
   for (const auth of [null, { key: "local" }]) {
     const automatic = await readUsageForMagpie(() => auth, options);
-    assert.deepEqual(automatic.windows.filter(window => window.used !== undefined).map(window => window.used), [25]);
+    assert.deepEqual(automatic.windows.filter(window => window.used !== undefined).map(window => window.used), auth ? [25] : []);
   }
   assert.doesNotMatch(JSON.stringify(usage), /private@example/);
   assert.equal(fs.readFileSync(powertoolsFile, "utf8"), raw);
@@ -281,8 +281,8 @@ test("WebDAV sync publishes CLI and desktop quota, preserves newer data and fall
     assert.equal(saved.type, "success", saved.error);
     assert.equal(Object.hasOwn(saved.metadata, "webDavMode"), false);
     assert.equal(saved.metadata.webDavCheckMinutes, "3");
-    assert.equal((await import("node:fs")).readFileSync(process.env.MAGPIE_ANTIGRAVITY_QUOTA_READONLY_SETTINGS_PATH, "utf8").includes("statusLine"), false);
-    await auth.action(() => saved, null, { id: "enable" });
+    assert.equal((await import("node:fs")).readFileSync(process.env.MAGPIE_ANTIGRAVITY_QUOTA_READONLY_SETTINGS_PATH, "utf8").includes("statusLine"), true);
+    assert.equal(saved.metadata.quotaSourceMode, "cli");
     const tee = spawnSync(process.execPath, [path.join(getHookDir(), "bin", "statusline-tee.mjs"), "--managed"], {
       input: JSON.stringify({ email: "private@example.test", quota: {
         "gemini-5h": { remaining_fraction: 0.6, reset_time: "${reset}", label: "private@example.test" },
@@ -408,6 +408,94 @@ test("WebDAV sync publishes CLI and desktop quota, preserves newer data and fall
   `);
   assert.deepEqual(JSON.parse(fs.readFileSync(settings, "utf8")), { custom: "keep" });
   assert.equal(fs.existsSync(path.join(senderState, "hook", "webdav-upload.json")), false);
+
+  offline = false;
+  await runSender(`
+    import assert from "node:assert/strict";
+    import fs from "node:fs";
+    import path from "node:path";
+    import { setTimeout as delay } from "node:timers/promises";
+    import { MagpieAntigravityQuotaReadOnlyPlugin as plugin } from "./index.mjs";
+    import { getCacheDir, getHookDir } from "./lib/paths.mjs";
+    import { readCache } from "./lib/cache.mjs";
+    import { webDavCacheFile } from "./lib/webdav.mjs";
+    const settings = process.env.MAGPIE_ANTIGRAVITY_QUOTA_READONLY_SETTINGS_PATH;
+    const readSettings = () => JSON.parse(fs.readFileSync(settings, "utf8"));
+    const monitor = path.join(process.env.USAGE_MONITOR_DATA_DIR, "account_quota_history.json");
+    const data = JSON.parse(fs.readFileSync(monitor, "utf8"));
+    const snapshot = data.accounts.local.latestSnapshot;
+    const updateDesktop = () => {
+      snapshot.fetchedAt += 4000;
+      fs.writeFileSync(monitor, JSON.stringify(data));
+      return new Date(snapshot.fetchedAt).toISOString();
+    };
+    const waitForCache = async (file, expected) => {
+      for (let i = 0; i < 90 && readCache(file).lastGood?.updatedAt !== expected; i++) await delay(50);
+      assert.equal(readCache(file).lastGood?.updatedAt, expected);
+    };
+    let stored = null;
+    const { auth } = await plugin({ client: { auth: { lock: async (_, read) => read(stored) } },
+      magpie: { cardActions: true } });
+    const select = async (button, inputs) => {
+      const choice = await auth.methods[button].authorize(inputs);
+      assert.equal(choice.type, "success", choice.error);
+      stored = choice;
+      return choice;
+    };
+    const config = { folder: process.env.DAV_TEST_FOLDER, username: "dav", password: "fake-pass" };
+    const desktop = { desktopReady: "continue" };
+    const dav = { ...config, ...desktop };
+    const destination = path.join(getCacheDir(), "user-snapshots", "quota-cache.json");
+    const uploadSettings = path.join(getHookDir(), "webdav-upload.json");
+    const localSettings = readSettings();
+    assert.equal(auth.methods.length, 8);
+    assert.equal((await select(6, { path: path.dirname(destination) })).metadata.quotaSourceMode, "none");
+    const localTime = updateDesktop();
+    assert.equal((await select(2, desktop)).metadata.quotaSourceMode, "both");
+    assert.ok(readSettings().statusLine);
+    assert.equal(fs.existsSync(uploadSettings), false);
+    await waitForCache(destination, localTime);
+    const cancelled = await auth.methods[5].authorize({ desktopReady: "cancel" });
+    assert.equal(cancelled.type, "failed");
+    const badWebDav = await auth.methods[5].authorize({ ...dav, password: "wrong" });
+    assert.equal(badWebDav.type, "failed");
+    assert.equal(stored.metadata.quotaSourceMode, "both");
+    assert.ok(readSettings().statusLine);
+
+    assert.equal((await select(5, dav)).metadata.quotaSourceMode, "both");
+    assert.equal(stored.metadata.quotaCacheFile, destination);
+    assert.ok(fs.existsSync(uploadSettings));
+    const mirror = webDavCacheFile(config);
+    await waitForCache(mirror, updateDesktop());
+    const syncedKey = stored.key;
+    await select(7);
+    assert.equal(stored.key, syncedKey);
+    assert.equal(stored.metadata.quotaSourceMode, "both");
+    assert.deepEqual(readSettings(), localSettings);
+    assert.equal(fs.existsSync(uploadSettings), false);
+    const afterRestore = await auth.usage(() => stored);
+    assert.deepEqual(afterRestore.actions.map(({ id }) => id), ["enable"]);
+    await waitForCache(mirror, updateDesktop());
+
+    await select(5, dav);
+    assert.ok(readSettings().statusLine);
+    await auth.action(() => stored, null, { id: "restore" });
+    assert.deepEqual(readSettings(), localSettings);
+    assert.equal(fs.existsSync(uploadSettings), false);
+
+    assert.equal((await select(4, dav)).metadata.quotaSourceMode, "desktop");
+    assert.deepEqual(readSettings(), localSettings);
+    assert.equal(fs.existsSync(uploadSettings), false);
+    await waitForCache(mirror, updateDesktop());
+    assert.equal((await select(0)).metadata.quotaSourceMode, "cli");
+    const lastUpload = readCache(mirror).lastGood.updatedAt;
+    updateDesktop();
+    await delay(650);
+    assert.equal(readCache(mirror).lastGood.updatedAt, lastUpload);
+    assert.equal((await auth.usage(() => stored)).windows.some(window => window.used !== undefined), false);
+    await select(7);
+    assert.deepEqual(readSettings(), localSettings);
+  `);
 });
 
 test("WebDAV check interval uses minutes and migrates older credentials", () => {
@@ -799,7 +887,7 @@ test("10. A fresh plugin installation restores settings while preserving later u
   };
   run(first, `
     const untouched = fs.readFileSync(settingsFile, "utf8");
-    assert.match((await auth.methods.find(method => method.labels?.en?.startsWith("Check desktop quota")).authorize()).error, /未检测到/);
+    assert.match((await auth.methods[1].authorize({ desktopReady: "continue" })).error, /未检测到/);
     const { join } = await import("node:path");
     const { homedir } = await import("node:os");
     assert.equal(homedir(), process.cwd());
@@ -808,7 +896,9 @@ test("10. A fresh plugin installation restores settings while preserving later u
     const desktopFile = join(desktop, "quota-snapshots.json");
     const reading = { observedAt: Date.now(), groups: [{ buckets: [{ bucketId: "gemini-5h", remainingFraction: 0.5 }] }] };
     fs.writeFileSync(desktopFile, JSON.stringify({ first: reading, second: reading }));
-    assert.match((await auth.methods.find(method => method.labels?.en?.startsWith("Check desktop quota")).authorize()).error, /多个账号/);
+    const ambiguous = await auth.methods[1].authorize({ desktopReady: "continue" });
+    assert.equal(ambiguous.type, "success");
+    assert.match(JSON.stringify((await auth.usage(() => ambiguous)).windows), /多个账号/);
     fs.writeFileSync(desktopFile, JSON.stringify({ account: reading }));
     let stored = { type: "api", key: "custom.json" };
     let saves = 0;
@@ -822,10 +912,12 @@ test("10. A fresh plugin installation restores settings while preserving later u
     stored = undefined;
     await auto.config({});
     await auto.config({});
-    assert.equal(saves, 1);
-    assert.equal(stored.key, "local");
-    assert.equal((await auto.auth.usage(async () => stored)).windows.find(window => window.used !== undefined)?.used, 50);
-    assert.deepEqual(await auth.methods.find(method => method.labels?.en?.startsWith("Check desktop quota")).authorize(), { type: "success", key: stored.key });
+    assert.equal(saves, 0);
+    assert.equal(stored, undefined);
+    assert.equal((await auto.auth.usage(async () => stored)).windows.some(window => window.used !== undefined), false);
+    const selected = await auth.methods[1].authorize({ desktopReady: "continue" });
+    assert.deepEqual(selected, { type: "success", key: "local", metadata: { quotaSourceMode: "desktop" } });
+    assert.equal((await auto.auth.usage(async () => selected)).windows.find(window => window.used !== undefined)?.used, 50);
     assert.equal(fs.readFileSync(settingsFile, "utf8"), untouched);
     const card = await usage();
     const [button] = card.actions;
@@ -836,13 +928,13 @@ test("10. A fresh plugin installation restores settings while preserving later u
     assert.equal(button.labels.zh, "启用本地采集");
     assert.equal(button.confirm, undefined);
     assert.match(card.windows.at(-2).display, /statusLine.*移除.*恢复设置/);
-    assert.match(card.windows.at(-1).display, /自动检查 CLI.*桌面快照/);
+    assert.match(card.windows.at(-1).display, /CLI.*桌面扩展/);
     const controller = new AbortController();
     controller.abort();
     const before = fs.readFileSync(settingsFile, "utf8");
     assert.equal((await auth.methods[0].authorize({}, { signal: controller.signal })).type, "failed");
     assert.equal(fs.readFileSync(settingsFile, "utf8"), before);
-    assert.deepEqual(await auth.methods[0].authorize(), { type: "success", key: "local" });
+    assert.deepEqual(await auth.methods[0].authorize(), { type: "success", key: "local", metadata: { quotaSourceMode: "cli" } });
     assert.equal((await usage()).actions[0].id, "restore");
   `);
   const installed = JSON.parse(fs.readFileSync(settingsFile, "utf8"));
@@ -856,12 +948,14 @@ test("10. A fresh plugin installation restores settings while preserving later u
     assert.equal(button.label, "停用并恢复agy设置（移除此插件前点击此处）");
     assert.equal(button.labels.en, "Disable and restore agy settings (click before removing this plugin)");
     assert.equal(button.labels["zh-TW"], button.label);
-    assert.match((await auth.methods[1].authorize({ path: "local" })).error, /恢复/);
+    const before = fs.readFileSync(settingsFile, "utf8");
+    assert.equal((await auth.methods[6].authorize({ path: "local" })).type, "success");
+    assert.equal(fs.readFileSync(settingsFile, "utf8"), before);
     assert.match((await action("restore")).message, /已停止 CLI 采集和上传/);
   `);
   run(second, `
-    assert.equal(auth.methods[0].label, "Activate local usage card");
-    assert.equal(auth.methods[1].labels.zh, "指定快照保存路径");
+    assert.equal(auth.methods[0].label, "I mainly use CLI — activate the usage card");
+    assert.equal(auth.methods[6].labels.zh, "我要指定快照保存路径");
     assert.equal(auth.options, undefined);
     const card = await usage();
     assert.deepEqual(card.actions, []);
@@ -876,9 +970,9 @@ test("10. A fresh plugin installation restores settings while preserving later u
     assert.equal(button.label, "Enable local collection");
     assert.equal(button.confirm, undefined);
     const older = await MagpieAntigravityQuotaReadOnlyPlugin();
-    assert.deepEqual(await older.auth.methods[0].authorize(), { type: "success", key: "local" });
-    assert.equal((await usage()).actions[0].id, "enable");
-    assert.deepEqual(await auth.methods[1].authorize({ path: "local" }), { type: "success", key: "local" });
+    assert.deepEqual(await older.auth.methods[0].authorize(), { type: "success", key: "local", metadata: { quotaSourceMode: "cli" } });
+    assert.equal((await usage()).actions[0].id, "restore");
+    assert.equal((await auth.methods[6].authorize({ path: "local" })).type, "success");
     assert.equal((await usage("custom.json")).actions[0].id, "restore");
     await action("restore");
     assert.equal((await usage("custom.json")).actions[0].id, "enable");
