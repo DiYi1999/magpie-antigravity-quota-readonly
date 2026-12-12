@@ -2,6 +2,7 @@ import { PROVIDER_ID, PROVIDER_NAME, readUsageForMagpie } from "./lib/usage.mjs"
 import { getStatusLineState, installStatusLine, uninstallStatusLine } from "./lib/statusline-setup.mjs";
 import { getSystemLocale, localizedText, messages } from "./lib/i18n.mjs";
 import { createQuotaSources } from "./lib/sources.mjs";
+import { prepareCacheLocation, savedCacheLocation } from "./lib/cache-location.mjs";
 import { watchQuotaSync } from "./lib/quota-sync.mjs";
 import {
   parseWebDavConfig, readHookWebDav, sameWebDavConfig, syncWebDav,
@@ -24,6 +25,7 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ client, magpie } = 
   const collectionAction = (id) => ({ id, ...localizedText(id, "label", locale) });
   let autoProvisioned = false;
   let activeSync = null;
+  let activeCacheFile = null;
   let stopSync;
   let verifyAuth;
   let canReadStored = typeof client?.auth?.lock === "function";
@@ -36,22 +38,25 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ client, magpie } = 
       return text.webDavSetupFailed;
     }
   };
-  const connectExistingCli = (config) => {
-    if (sameWebDavConfig(config, readHookWebDav())) return null;
-    const result = installStatusLine({ locale, webDav: true, existingOnly: true });
+  const connectExistingCli = (config, cacheFile) => {
+    const sameConnection = sameWebDavConfig(config, readHookWebDav());
+    if (sameConnection && !cacheFile) return null;
+    const result = installStatusLine({ locale, webDav: true, existingOnly: true, cacheFile: cacheFile ?? undefined });
     if (!result.ok) return result.error;
-    return result.skipped ? changeWebDavUpload(null) : changeWebDavUpload(config);
+    if (result.skipped) return changeWebDavUpload(null);
+    return sameConnection ? null : changeWebDavUpload(config);
   };
-  const selectSync = (config, readCurrent) => {
-    if (sameWebDavConfig(activeSync, config)) {
+  const selectSync = (config, readCurrent, cacheFile = activeCacheFile) => {
+    if (sameWebDavConfig(activeSync, config) && activeCacheFile === cacheFile) {
       if (readCurrent) verifyAuth = readCurrent;
       return;
     }
     stopSync?.();
     activeSync = config;
+    activeCacheFile = cacheFile;
     verifyAuth = readCurrent;
     stopSync = config ? watchQuotaSync(config, {
-      sources,
+      sources, cacheFile,
       verify: async () => {
         let checked = false;
         let current;
@@ -74,17 +79,19 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ client, magpie } = 
       },
     }) : undefined;
   };
-  const activate = (credentials) => async (_inputs, { signal } = {}) => {
-    if (signal?.aborted) return { type: "failed" };
+  const cacheCredentials = (credentials, file) => file
+    ? { ...credentials, metadata: { ...credentials.metadata, quotaCacheFile: file } }
+    : credentials;
+  const activate = (cacheFile) => {
     // Older hosts without card actions cannot restore settings from the card.
-    if (magpie?.cardActions) {
-      const result = installStatusLine({ locale });
+    if (magpie?.cardActions || cacheFile || activeCacheFile) {
+      const result = installStatusLine({ locale, cacheFile, existingOnly: !magpie?.cardActions });
       if (!result.ok) return { type: "failed", error: result.error };
     }
     const error = changeWebDavUpload(null);
     if (error) return { type: "failed", error };
-    selectSync(null);
-    return { type: "success", ...credentials };
+    selectSync(null, undefined, cacheFile);
+    return { type: "success", ...cacheCredentials({ key: "local" }, cacheFile) };
   };
   return {
     config: async (cfg) => {
@@ -100,18 +107,20 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ client, magpie } = 
         try {
           let checked = false;
           let config;
+          let cacheFile = null;
           await client.auth.lock(authPath, async (stored) => {
             checked = true;
             config = webDavConfigFromAuth(stored);
+            cacheFile = savedCacheLocation(stored);
             if (stored || autoProvisioned || typeof client.auth.set !== "function") return;
             await client.auth.set({ ...authPath, body: { type: "api", key: "local" } });
             autoProvisioned = true;
           });
           canReadStored = checked;
           if (checked) {
-            if (config) connectExistingCli(config);
+            if (config) connectExistingCli(config, cacheFile);
             else if (readHookWebDav()) changeWebDavUpload(null);
-            selectSync(config);
+            selectSync(config, undefined, cacheFile);
           }
         } catch {
           // A host that cannot persist the local marker still offers diagnostics.
@@ -127,14 +136,26 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ client, magpie } = 
           type: "api",
           ...localizedText("activate"),
           keyless: true,
-          authorize: activate({ key: "local" }),
+          authorize: async (_inputs, { signal } = {}) =>
+            signal?.aborted ? { type: "failed" } : activate(null),
         },
         {
           type: "api",
-          ...localizedText("customCache"),
-          placeholder: "local",
-          // Magpie saves the path entered in its API-key field.
-          authorize: activate(),
+          ...localizedText("customCache", "label", locale),
+          keyless: true,
+          prompts: [{ type: "text", key: "path", ...localizedText("cachePathPrompt", "message", locale),
+            placeholder: process.platform === "win32" ? "D:/quota" : "~/quota" }],
+          authorize: async (inputs, { signal } = {}) => {
+            if (signal?.aborted) return { type: "failed" };
+            if (inputs?.path?.trim() === "local") return activate(null);
+            try {
+              const file = prepareCacheLocation(inputs?.path);
+              return file ? activate(file) : { type: "failed", error: text.chooseLocal };
+            } catch (error) {
+              const message = error.code === "INVALID_QUOTA_CACHE" ? text.invalidQuotaCache : text.quotaCacheWriteFailed;
+              return { type: "failed", error: message };
+            }
+          },
         },
         {
           type: "api",
@@ -154,10 +175,11 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ client, magpie } = 
               return { type: "failed", error: text.webDavConnectFailed };
             }
             if (signal?.aborted) return { type: "failed" };
-            const error = connectExistingCli(config);
+            const cacheFile = activeCacheFile ?? getStatusLineState({ locale }).cacheFile ?? null;
+            const error = connectExistingCli(config, cacheFile);
             if (error) return { type: "failed", error };
-            selectSync(config);
-            return { type: "success", ...webDavCredentials(config) };
+            selectSync(config, undefined, cacheFile);
+            return { type: "success", ...cacheCredentials(webDavCredentials(config), cacheFile) };
           },
         },
         {
@@ -168,15 +190,16 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ client, magpie } = 
             if (signal?.aborted) return { type: "failed" };
             const { reading, status } = sources.desktop();
             if (!reading || reading.cached) return { type: "failed", error: text[status] };
-            if (activeSync) return { type: "success", ...webDavCredentials(activeSync) };
+            if (activeSync) return { type: "success", ...cacheCredentials(webDavCredentials(activeSync), activeCacheFile) };
             const error = changeWebDavUpload(null);
             if (!error) selectSync(null);
-            return error ? { type: "failed", error } : { type: "success", key: "local" };
+            return error ? { type: "failed", error } : { type: "success", ...cacheCredentials({ key: "local" }, activeCacheFile) };
           },
         },
       ],
       loader: async (getAuth) => {
-        selectSync(webDavConfigFromAuth(await readAuth(getAuth)), getAuth);
+        const auth = await readAuth(getAuth);
+        selectSync(webDavConfigFromAuth(auth), getAuth, savedCacheLocation(auth));
         return {
           fetch: async () => {
             throw new Error(
@@ -188,7 +211,7 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ client, magpie } = 
       usage: async (getAuth) => {
         const auth = await readAuth(getAuth);
         const config = webDavConfigFromAuth(auth);
-        selectSync(config, getAuth);
+        selectSync(config, getAuth, savedCacheLocation(auth));
         const usage = await readUsageForMagpie(() => auth, { locale, sources });
         if (!magpie?.cardActions) return usage;
         const state = getStatusLineState({ locale });
@@ -217,7 +240,10 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ client, magpie } = 
         if (id !== "enable" && id !== "restore") throw new Error(text.unknownAction);
         const auth = id === "enable" ? await readAuth(getAuth) : null;
         const config = webDavConfigFromAuth(auth);
-        const result = id === "enable" ? installStatusLine({ locale, webDav: Boolean(config) }) : uninstallStatusLine({ locale });
+        const cacheFile = savedCacheLocation(auth);
+        const result = id === "enable"
+          ? installStatusLine({ locale, webDav: Boolean(config), cacheFile })
+          : uninstallStatusLine({ locale });
         if (!result.ok) throw new Error(result.error);
         if (config) {
           const error = changeWebDavUpload(config);
@@ -230,7 +256,7 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ client, magpie } = 
     provider: {
       id: PROVIDER_ID,
       models: async (_provider, { auth } = {}) => {
-        if (auth) selectSync(webDavConfigFromAuth(auth));
+        if (auth) selectSync(webDavConfigFromAuth(auth), undefined, savedCacheLocation(auth));
         return {};
       },
     },

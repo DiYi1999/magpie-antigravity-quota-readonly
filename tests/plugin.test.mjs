@@ -19,6 +19,7 @@ import { getLanguage } from "../lib/i18n.mjs";
 import { DESKTOP_KEY, readDesktopSnapshots } from "../lib/desktop.mjs";
 import { webDavCredentials, writeHookWebDav } from "../lib/webdav.mjs";
 import { watchQuotaSync } from "../lib/quota-sync.mjs";
+import { prepareCacheLocation, resolveCacheLocation } from "../lib/cache-location.mjs";
 import { createQuotaSources } from "../lib/sources.mjs";
 
 test("Language tags recognize Chinese regions and scripts, and fall back to English", () => {
@@ -66,10 +67,10 @@ test("PowerTools displays a single private snapshot and never replaces the CLI c
   fs.writeFileSync(powertoolsFile, "{");
   assert.equal((await desktop()).windows[0].used, 50);
   assert.equal((await cli()).windows[0].used, 50);
-  const raw = JSON.stringify({ [entry.email]: entry });
+  const raw = JSON.stringify({ [entry.email]: { ...entry, observedAt: Date.now() + 1000 } });
   fs.writeFileSync(powertoolsFile, raw);
   const usage = await desktop();
-  assert.equal(usage.windows[0].used, 50);
+  assert.equal(usage.windows[0].used, 25);
   const desktopWindow = usage.windows.find(window => window.used === 25);
   assert.equal(desktopWindow.span, 604800);
   assert.equal(desktopWindow.resetsAt, reset);
@@ -77,7 +78,7 @@ test("PowerTools displays a single private snapshot and never replaces the CLI c
   assert.ok(fs.existsSync(path.join(dir, "desktop-quota-cache.json")));
   for (const auth of [null, { key: "local" }]) {
     const automatic = await readUsageForMagpie(() => auth, options);
-    assert.deepEqual(automatic.windows.filter(window => window.used !== undefined).map(window => window.used), [50, 25]);
+    assert.deepEqual(automatic.windows.filter(window => window.used !== undefined).map(window => window.used), [25]);
   }
   assert.doesNotMatch(JSON.stringify(usage), /private@example/);
   assert.equal(fs.readFileSync(powertoolsFile, "utf8"), raw);
@@ -545,8 +546,66 @@ test("06. A missing custom cache never falls back to the default snapshot", asyn
   assert.match(usage.windows[0].display, /等待 agy.*状态栏快照/);
   if (process.platform === "win32") {
     const unc = await readUsageForMagpie(async () => ({ key: "\\\\quota-test\\share\\cache.json" }), { locale: "en-US" });
-    assert.match(unc.error, /local quota cache/);
+    assert.match(unc.error, /absolute local folder or JSON file path/);
   }
+});
+
+test("Custom destinations accept native folder and JSON paths, preserve existing data and publish the newest snapshot", async (t) => {
+  assert.equal(resolveCacheLocation("D:/quota", "win32"), "D:\\quota");
+  assert.equal(resolveCacheLocation("D:\\配额\\quota-cache.json", "win32"), "D:\\配额\\quota-cache.json");
+  assert.equal(resolveCacheLocation("~/quota", "linux", "/home/user"), "/home/user/quota");
+  assert.equal(resolveCacheLocation("/mnt/d/quota/cache.json", "linux"), "/mnt/d/quota/cache.json");
+  assert.equal(resolveCacheLocation("D:/quota", "linux"), null);
+  assert.equal(resolveCacheLocation("//remote/share", "win32"), null);
+
+  const dir = makeTempDir(t);
+  const folder = path.join(dir, "配额 snapshots");
+  const destination = prepareCacheLocation(folder);
+  assert.equal(destination, path.join(folder, "quota-cache.json"));
+  assert.deepEqual(JSON.parse(fs.readFileSync(destination)), { schemaVersion: 1, lastGood: null });
+  const unsafe = path.join(dir, "settings.json");
+  const settings = JSON.stringify({ theme: "preserve" });
+  fs.writeFileSync(unsafe, settings);
+  assert.throws(() => prepareCacheLocation(unsafe), { code: "INVALID_QUOTA_CACHE" });
+  assert.equal(fs.readFileSync(unsafe, "utf8"), settings);
+
+  const cacheDir = path.join(dir, "internal");
+  const hookDir = path.join(cacheDir, "hook");
+  const options = {
+    settingsFile: unsafe, cacheDir, hookDir, wrapperStateFile: path.join(cacheDir, "wrapper-state.json"),
+  };
+  const initial = installStatusLine(options);
+  assert.equal(initial.ok, true, initial.error);
+  const installedSettings = fs.readFileSync(unsafe, "utf8");
+  assert.equal(installStatusLine({ ...options, cacheFile: unsafe }).ok, false);
+  assert.equal(fs.readFileSync(unsafe, "utf8"), installedSettings);
+  const relocated = installStatusLine({ ...options, cacheFile: destination });
+  assert.equal(relocated.ok, true, relocated.error);
+  assert.equal(fs.readFileSync(unsafe, "utf8"), installedSettings);
+  const tee = path.join(hookDir, "bin", "statusline-tee.mjs");
+  const invoke = () => spawnSync(process.execPath, [tee, "--managed"], {
+    input: JSON.stringify({ quota: { "gemini-5h": { remaining_fraction: 0.7 } } }),
+    encoding: "utf8", timeout: 5000, windowsHide: true,
+  });
+  assert.match(invoke().stdout, /70%/);
+  const customBytes = fs.readFileSync(destination, "utf8");
+  assert.equal(JSON.parse(customBytes).lastGood.buckets["gemini-5h"].remainingFraction, 0.7);
+  assert.equal(prepareCacheLocation(destination), destination);
+  assert.equal(fs.readFileSync(destination, "utf8"), customBytes);
+  assert.equal(fs.existsSync(path.join(cacheDir, "quota-cache.json")), false);
+
+  const powertoolsFile = path.join(dir, "quota-snapshots.json");
+  fs.writeFileSync(powertoolsFile, JSON.stringify({ account: {
+    observedAt: Date.now() + 1000, groups: [{ buckets: [{ bucketId: "3p-5h", remainingFraction: 0.2 }] }],
+  } }));
+  const usage = await readUsageForMagpie(() => ({ key: "local", metadata: { quotaCacheFile: destination } }), {
+    locale: "en", cacheDir, desktopOptions: { powertoolsFile },
+  });
+  assert.deepEqual(usage.windows.filter(row => row.used !== undefined).map(row => row.used), [80]);
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(destination)).lastGood.buckets), ["3p-5h"]);
+  assert.equal(uninstallStatusLine(options).ok, true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(unsafe)), { theme: "preserve" });
+  assert.ok(fs.existsSync(destination));
 });
 
 test("07. Relative reset times, amount-only quotas and disabled updates are shown correctly", (t) => {
@@ -757,12 +816,12 @@ test("10. A fresh plugin installation restores settings while preserving later u
     assert.equal(button.label, "停用并恢复agy设置（移除此插件前点击此处）");
     assert.equal(button.labels.en, "Disable and restore agy settings (click before removing this plugin)");
     assert.equal(button.labels["zh-TW"], button.label);
-    assert.match((await auth.methods[1].authorize()).error, /恢复/);
+    assert.match((await auth.methods[1].authorize({ path: "local" })).error, /恢复/);
     await assert.rejects(() => action("restore"), /状态栏设置已被修改/);
   `);
   run(second, `
     assert.equal(auth.methods[0].label, "Activate local usage card");
-    assert.equal(auth.methods[1].labels.zh, "自定义本地缓存路径");
+    assert.equal(auth.methods[1].labels.zh, "指定快照保存路径");
     assert.equal(auth.options, undefined);
     const card = await usage();
     const [button] = card.actions;
@@ -781,8 +840,7 @@ test("10. A fresh plugin installation restores settings while preserving later u
     const older = await MagpieAntigravityQuotaReadOnlyPlugin();
     assert.deepEqual(await older.auth.methods[0].authorize(), { type: "success", key: "local" });
     assert.equal((await usage()).actions[0].id, "enable");
-    // Magpie preserves the typed path when authorize returns no replacement key.
-    assert.deepEqual(await auth.methods[1].authorize(), { type: "success" });
+    assert.deepEqual(await auth.methods[1].authorize({ path: "local" }), { type: "success", key: "local" });
     assert.equal((await usage("custom.json")).actions[0].id, "restore");
     await action("restore");
     assert.equal((await usage("custom.json")).actions[0].id, "enable");

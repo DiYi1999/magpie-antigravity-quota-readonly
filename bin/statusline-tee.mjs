@@ -170,8 +170,10 @@ async function main() {
       snapshot = extractSnapshot(parsed, "statusline");
       status = snapshot ? "writeFailed" : "noQuota";
       if (snapshot) {
-        const saved = saveSnapshot(snapshot, { cacheFile: managed?.cacheFile ?? getCacheFile(), silentOnBusy: true });
-        if (saved.lastGood?.updatedAt === snapshot.updatedAt) {
+        const saved = saveSnapshot(snapshot, {
+          cacheFile: managed?.cacheFile ?? getCacheFile(), silentOnBusy: true, shared: managed?.customCache === true,
+        });
+        if (saved.lastGood?.updatedAt === snapshot.updatedAt && saved.lastGood.source === "statusline") {
           status = "saved";
           savedSnapshot = saved.lastGood;
         }
