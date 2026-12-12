@@ -162,6 +162,11 @@ async function main() {
       if (JSON.parse(cleaned)?.probe === "statusline") process.stdout.write("magpie-statusline-ok\n");
       return;
     }
+    if (managed?.captureDisabled === true) {
+      const forwarded = forwardToChained(managed.chainedCommand, raw);
+      if (forwarded !== null) process.stdout.write(forwarded);
+      return;
+    }
     let snapshot = null;
     let savedSnapshot = null;
     let status = "invalidInput";

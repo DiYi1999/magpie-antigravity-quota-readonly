@@ -17,7 +17,7 @@ import { getStatusLineState, installStatusLine, uninstallStatusLine } from "../l
 import { readCompleteJson } from "../bin/statusline-tee.mjs";
 import { getLanguage } from "../lib/i18n.mjs";
 import { DESKTOP_KEY, readDesktopSnapshots } from "../lib/desktop.mjs";
-import { webDavCredentials, writeHookWebDav } from "../lib/webdav.mjs";
+import { parseCheckSeconds, readHookWebDav, webDavConfigFromAuth, webDavCredentials, writeHookWebDav } from "../lib/webdav.mjs";
 import { watchQuotaSync } from "../lib/quota-sync.mjs";
 import { prepareCacheLocation, resolveCacheLocation } from "../lib/cache-location.mjs";
 import { createQuotaSources } from "../lib/sources.mjs";
@@ -273,11 +273,14 @@ test("WebDAV sync publishes CLI and desktop quota, preserves newer data and fall
     import path from "node:path";
     const { auth } = await plugin({ magpie: { cardActions: true } });
     const method = auth.methods.find(method => method.prompts?.some(prompt => prompt.key === "folder"));
-    assert.deepEqual(method.prompts.map(prompt => prompt.key), ["folder", "username", "password"]);
+    assert.deepEqual(method.prompts.map(prompt => prompt.key), ["folder", "username", "password", "checkSeconds"]);
     assert.equal(method.prompts.find(prompt => prompt.key === "password").type, "password");
-    const saved = await method.authorize({ folder: process.env.DAV_TEST_FOLDER, username: "dav", password: "fake-pass" });
+    const inputs = { folder: process.env.DAV_TEST_FOLDER, username: "dav", password: "fake-pass" };
+    assert.match((await method.authorize({ ...inputs, checkSeconds: "0" })).error, /2147483/);
+    const saved = await method.authorize({ ...inputs, checkSeconds: "45" });
     assert.equal(saved.type, "success", saved.error);
     assert.equal(Object.hasOwn(saved.metadata, "webDavMode"), false);
+    assert.equal(saved.metadata.webDavCheckSeconds, "45");
     assert.equal((await import("node:fs")).readFileSync(process.env.MAGPIE_ANTIGRAVITY_QUOTA_READONLY_SETTINGS_PATH, "utf8").includes("statusLine"), false);
     await auth.action(() => saved, null, { id: "enable" });
     const tee = spawnSync(process.execPath, [path.join(getHookDir(), "bin", "statusline-tee.mjs"), "--managed"], {
@@ -356,15 +359,21 @@ test("WebDAV sync publishes CLI and desktop quota, preserves newer data and fall
     import path from "node:path";
     import assert from "node:assert/strict";
     import { MagpieAntigravityQuotaReadOnlyPlugin as plugin } from "./index.mjs";
-    import { webDavCredentials } from "./lib/webdav.mjs";
-    const stored = webDavCredentials({ folder: process.env.DAV_TEST_FOLDER, username: "dav", password: "fake-pass" });
+    import { webDavCacheFile, webDavCredentials } from "./lib/webdav.mjs";
+    import { readCache } from "./lib/cache.mjs";
+    const config = { folder: process.env.DAV_TEST_FOLDER, username: "dav", password: "fake-pass" };
+    const stored = webDavCredentials(config);
     stored.metadata.webDavMode = "viewer"; // A v0.2.1 sign-in also becomes bidirectional.
+    delete stored.metadata.webDavCheckSeconds;
     const hooks = await plugin({ client: { auth: { lock: async (_, fn) => fn(stored) } } });
     await hooks.config({});
-    await delay(1300);
-    assert.equal((await hooks.auth.methods[0].authorize()).type, "success");
     const file = path.join(process.env.USAGE_MONITOR_DATA_DIR, "account_quota_history.json");
     const data = JSON.parse(fs.readFileSync(file, "utf8"));
+    const expected = new Date(data.accounts.local.latestSnapshot.fetchedAt).toISOString();
+    const mirror = webDavCacheFile(config);
+    for (let attempt = 0; attempt < 100 && readCache(mirror).lastGood?.updatedAt !== expected; attempt++) await delay(50);
+    assert.equal(readCache(mirror).lastGood?.updatedAt, expected, "Background sync should publish without opening Usage");
+    assert.equal((await hooks.auth.methods[0].authorize()).type, "success");
     data.accounts.local.latestSnapshot.fetchedAt += 1000;
     data.accounts.local.latestSnapshot.pools[0].remainingPct = 10;
     fs.writeFileSync(file, JSON.stringify(data));
@@ -372,9 +381,24 @@ test("WebDAV sync publishes CLI and desktop quota, preserves newer data and fall
   `);
   assert.equal(version, 4);
   assert.equal((await receive()).windows[0].used, 85);
+  const lateFile = path.join(dir, "late-directory", "quota-snapshots.json");
+  const stopLate = watchQuotaSync({ ...config, checkSeconds: 1 }, {
+    desktopOptions: { powertoolsFile: lateFile }, cacheDir: path.join(dir, "late-state"),
+  });
+  t.after(stopLate);
+  await delay(550); // The first scan has no directory to watch.
+  fs.mkdirSync(path.dirname(lateFile));
+  fs.writeFileSync(lateFile, JSON.stringify({
+    account: { observedAt: observedAt + 6000, groups: [{ buckets: [
+      { bucketId: "gemini-5h", window: "5h", remainingFraction: 0.12, resetAt: reset },
+    ] }] },
+  }));
+  await waitFor(() => version === 5);
+  stopLate();
+  assert.equal((await receive()).windows[0].used, 88);
   offline = true;
   const fallback = await receive();
-  assert.equal(fallback.windows[0].used, 85);
+  assert.equal(fallback.windows[0].used, 88);
   assert.match(fallback.windows.at(-1).display, /Showing a local snapshot/);
   await runSender(`
     import assert from "node:assert/strict";
@@ -384,6 +408,16 @@ test("WebDAV sync publishes CLI and desktop quota, preserves newer data and fall
   `);
   assert.deepEqual(JSON.parse(fs.readFileSync(settings, "utf8")), { custom: "keep" });
   assert.equal(fs.existsSync(path.join(senderState, "hook", "webdav-upload.json")), false);
+});
+
+test("WebDAV check interval defaults for older credentials and validates timer bounds", () => {
+  for (const invalid of ["0", "-2", "1.5", "abc", "2147484"]) assert.equal(parseCheckSeconds(invalid), null);
+  const credentials = webDavCredentials({
+    folder: "https://example.test/dav/", username: "fixture", password: "fixture", checkSeconds: 30,
+  });
+  assert.equal(webDavConfigFromAuth(credentials).checkSeconds, 30);
+  delete credentials.metadata.webDavCheckSeconds;
+  assert.equal(webDavConfigFromAuth(credentials).checkSeconds, 90);
 });
 
 test("Linking a WebDAV folder only makes subsequent CLI snapshots eligible for upload", (t) => {
@@ -817,18 +851,16 @@ test("10. A fresh plugin installation restores settings while preserving later u
     assert.equal(button.labels.en, "Disable and restore agy settings (click before removing this plugin)");
     assert.equal(button.labels["zh-TW"], button.label);
     assert.match((await auth.methods[1].authorize({ path: "local" })).error, /恢复/);
-    await assert.rejects(() => action("restore"), /状态栏设置已被修改/);
+    assert.match((await action("restore")).message, /已停止 CLI 采集和上传/);
   `);
   run(second, `
     assert.equal(auth.methods[0].label, "Activate local usage card");
     assert.equal(auth.methods[1].labels.zh, "指定快照保存路径");
     assert.equal(auth.options, undefined);
     const card = await usage();
-    const [button] = card.actions;
-    assert.equal(button.label, "Disable and restore agy settings (click before removing this plugin)");
+    assert.deepEqual(card.actions, []);
     assert.doesNotMatch(JSON.stringify(card.windows), /\\p{Script=Han}/u);
-    assert.equal(button.confirm, undefined);
-    await assert.rejects(() => action("restore"), /edited after setup/);
+    assert.match((await action("restore")).message, /CLI collection and uploads stopped/);
   `, "en-US");
   assert.equal(JSON.parse(fs.readFileSync(settingsFile, "utf8")).statusLine.padding, 5);
   fs.writeFileSync(settingsFile, JSON.stringify({ ...installed, theme: "after" }));
@@ -860,9 +892,75 @@ test("11. A user's replacement HUD remains intact when local collection is stopp
   const replacement = '{"statusLine":{"command":"new-user-hud"},"other":true}\n';
   fs.writeFileSync(settingsFile, replacement);
   assert.equal(getStatusLineState(options).canRestore, true);
-  assert.equal(uninstallStatusLine(options).restored, "untouched");
+  assert.equal(uninstallStatusLine(options).restored, "retained");
+  assert.equal(fs.readFileSync(settingsFile, "utf8"), replacement);
+  assert.equal(getStatusLineState(options).canCleanup, true);
+  assert.equal(uninstallStatusLine({ ...options, cleanupRetained: true }).restored, "untouched");
   assert.equal(fs.readFileSync(settingsFile, "utf8"), replacement);
   assert.equal(getStatusLineState(options).canRestore, false);
+});
+
+test("Stopping collection keeps a launcher used indirectly by another HUD until explicit cleanup", (t) => {
+  const dir = makeTempDir(t);
+  const settingsFile = path.join(dir, "settings.json");
+  const wrapperStateFile = path.join(dir, "wrapper-state.json");
+  const hookDir = path.join(dir, "hook");
+  const options = { settingsFile, wrapperStateFile, hookDir };
+  const upstream = path.join(dir, "cli-statusline.mjs");
+  const hooksFile = path.join(dir, "hooks.json");
+  const quote = value => process.platform === "win32" ? `"${value}"` : `'${value.replaceAll("'", "'\\''")}'`;
+  const originalCommand = [process.execPath, upstream].map(quote).join(" ");
+  fs.writeFileSync(upstream, 'console.log("Usage Monitor HUD");\n');
+  fs.writeFileSync(hooksFile, '{"PreInvocation":[{"name":"usage-monitor"}]}');
+  fs.writeFileSync(settingsFile, JSON.stringify({ statusLine: { command: originalCommand } }));
+  const installed = installStatusLine(options);
+  assert.equal(installed.ok, true, installed.error);
+  const tee = path.join(hookDir, "bin", "statusline-tee.mjs");
+  const input = '{"quota":{"gemini-5h":{"remaining_fraction":0.4}}}';
+  const invoke = file => spawnSync(process.execPath, file === tee ? [file, "--managed"] : [file], {
+    input, encoding: "utf8", timeout: 5000, windowsHide: true,
+    env: { ...process.env, MAGPIE_ANTIGRAVITY_QUOTA_READONLY_NESTED: "0" },
+  });
+  assert.match(invoke(tee).stdout, /Usage Monitor HUD/);
+  const cache = path.join(dir, "quota-cache.json");
+  const snapshot = fs.readFileSync(cache, "utf8");
+  const configFile = path.join(hookDir, "webdav-upload.json");
+  writeHookWebDav({ folder: "https://example.test/dav/", username: "fixture", password: "fixture" }, hookDir);
+  assert.ok(readHookWebDav(configFile));
+  const outer = path.join(dir, "other-hud.mjs");
+  fs.writeFileSync(outer, `
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+const result = spawnSync(process.execPath, [${JSON.stringify(tee)}, "--managed"], {
+  input: fs.readFileSync(0, "utf8"), encoding: "utf8",
+});
+if (result.status !== 0) process.exit(1);
+process.stdout.write(result.stdout);
+`);
+  const foreign = JSON.stringify({ statusLine: { command: [process.execPath, outer].map(quote).join(" ") }, userEdit: true });
+  fs.writeFileSync(settingsFile, foreign);
+  const stopped = uninstallStatusLine(options);
+  assert.deepEqual(stopped, { ok: true, restored: "retained" });
+  assert.equal(fs.readFileSync(settingsFile, "utf8"), foreign);
+  assert.equal(getStatusLineState(options).retained, true);
+  assert.equal(readHookWebDav(configFile), null);
+  assert.equal(installStatusLine({ ...options, existingOnly: true }).skipped, true);
+  const chained = invoke(outer);
+  assert.equal(chained.status, 0, chained.stderr);
+  assert.equal(chained.stdout.trim(), "Usage Monitor HUD");
+  assert.equal(fs.readFileSync(cache, "utf8"), snapshot);
+  assert.equal(uninstallStatusLine(options).restored, "retained");
+  assert.ok(fs.existsSync(tee));
+
+  const direct = JSON.stringify({ statusLine: { command: [process.execPath, tee, "--managed"].map(quote).join(" ") } });
+  fs.writeFileSync(settingsFile, direct);
+  assert.equal(uninstallStatusLine({ ...options, cleanupRetained: true }).ok, false);
+  fs.writeFileSync(settingsFile, JSON.stringify({ statusLine: { command: originalCommand }, userEdit: true }));
+  assert.equal(uninstallStatusLine({ ...options, cleanupRetained: true }).ok, true);
+  assert.equal(fs.existsSync(tee), false);
+  assert.ok(fs.existsSync(upstream));
+  assert.equal(fs.readFileSync(hooksFile, "utf8"), '{"PreInvocation":[{"name":"usage-monitor"}]}');
+  assert.deepEqual(JSON.parse(fs.readFileSync(settingsFile)), { statusLine: { command: originalCommand }, userEdit: true });
 });
 
 test("A settings file created by the hook is removed only if it has no other settings", (t) => {

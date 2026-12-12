@@ -5,7 +5,7 @@ import { createQuotaSources } from "./lib/sources.mjs";
 import { prepareCacheLocation, savedCacheLocation } from "./lib/cache-location.mjs";
 import { watchQuotaSync } from "./lib/quota-sync.mjs";
 import {
-  parseWebDavConfig, readHookWebDav, sameWebDavConfig, syncWebDav,
+  parseCheckSeconds, parseWebDavConfig, readHookWebDav, sameWebDavConfig, syncWebDav,
   webDavConfigFromAuth, webDavCredentials, writeHookWebDav,
 } from "./lib/webdav.mjs";
 
@@ -47,7 +47,8 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ client, magpie } = 
     return sameConnection ? null : changeWebDavUpload(config);
   };
   const selectSync = (config, readCurrent, cacheFile = activeCacheFile) => {
-    if (sameWebDavConfig(activeSync, config) && activeCacheFile === cacheFile) {
+    if (sameWebDavConfig(activeSync, config) && activeCacheFile === cacheFile &&
+        activeSync?.checkSeconds === config?.checkSeconds) {
       if (readCurrent) verifyAuth = readCurrent;
       return;
     }
@@ -72,7 +73,14 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ client, magpie } = 
           checked = true;
         }
         if (!sameWebDavConfig(activeSync, config)) return false;
-        if (!checked || sameWebDavConfig(config, webDavConfigFromAuth(current))) return true;
+        if (!checked) return true;
+        const stored = webDavConfigFromAuth(current);
+        if (sameWebDavConfig(config, stored)) {
+          const currentCache = savedCacheLocation(current);
+          if (stored.checkSeconds === config.checkSeconds && currentCache === cacheFile) return true;
+          selectSync(stored, verifyAuth, currentCache);
+          return false;
+        }
         selectSync(null);
         if (sameWebDavConfig(config, readHookWebDav())) changeWebDavUpload(null);
         return false;
@@ -165,8 +173,11 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ client, magpie } = 
             { type: "text", key: "folder", ...localizedText("webDavFolder", "message", locale), placeholder: "https://dav.example.com/antigravity/" },
             { type: "text", key: "username", ...localizedText("webDavUsername", "message", locale) },
             { type: "password", key: "password", ...localizedText("webDavPassword", "message", locale) },
+            { type: "text", key: "checkSeconds", ...localizedText("webDavCheckSeconds", "message", locale), placeholder: "90",
+              validate: value => parseCheckSeconds(value) === null ? text.webDavCheckInvalid : undefined },
           ],
           authorize: async (inputs, { signal } = {}) => {
+            if (parseCheckSeconds(inputs?.checkSeconds) === null) return { type: "failed", error: text.webDavCheckInvalid };
             const config = parseWebDavConfig(inputs);
             if (!config) return { type: "failed", error: text.webDavInvalid };
             try {
@@ -225,31 +236,37 @@ export const MagpieAntigravityQuotaReadOnlyPlugin = async ({ client, magpie } = 
             state.capture && state.capture !== "saved") {
           usage.windows.push({ name: text.cliSnapshot, display: text.capture[state.capture], aside: true });
         }
+        const actions = state.retained
+          ? state.matchesInstalled ? [collectionAction("enable"), collectionAction("restore")]
+            : state.canCleanup ? [{ ...collectionAction("cleanup"), ...localizedText("cleanupConfirm", "confirm", locale) }] : []
+          : [collectionAction(state.canRestore ? "restore" : "enable")];
         return {
           ...usage,
           windows: [
-            ...(state.canRestore ? [] : [{ name: text.collection, display: text.inactive, aside: true }]),
+            ...(state.retained ? [{ name: text.collection, display: text.retained, aside: true }]
+              : state.canRestore ? [] : [{ name: text.collection, display: text.inactive, aside: true }]),
             ...usage.windows,
             { name: text.settingsNote, display: text.settingsHelp, aside: true },
             { name: text.scopeNote, display: config ? text.webDavScopeHelp : text.scopeHelp, aside: true },
           ],
-          actions: [collectionAction(state.canRestore ? "restore" : "enable")],
+          actions,
         };
       },
       action: async (getAuth, _provider, { id }) => {
-        if (id !== "enable" && id !== "restore") throw new Error(text.unknownAction);
+        if (!["enable", "restore", "cleanup"].includes(id)) throw new Error(text.unknownAction);
         const auth = id === "enable" ? await readAuth(getAuth) : null;
         const config = webDavConfigFromAuth(auth);
         const cacheFile = savedCacheLocation(auth);
         const result = id === "enable"
           ? installStatusLine({ locale, webDav: Boolean(config), cacheFile })
-          : uninstallStatusLine({ locale });
+          : uninstallStatusLine({ locale, cleanupRetained: id === "cleanup" });
         if (!result.ok) throw new Error(result.error);
         if (config) {
           const error = changeWebDavUpload(config);
           if (error) throw new Error(error);
         }
-        const key = id === "enable" ? "enabled" : result.restored === "untouched" ? "kept" : "restored";
+        const key = id === "enable" ? "enabled" : result.restored === "retained" ? "retained"
+          : id === "cleanup" ? "cleaned" : result.restored === "untouched" ? "kept" : "restored";
         return localizedText(key, "message", locale);
       },
     },
